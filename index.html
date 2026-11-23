@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BetterNotes</title>
+  <meta name="description" content="A free, private, offline-first notes app.">
+  <meta name="theme-color" content="#1d7a4f">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app" data-pane="list">
+  <aside id="sidebar">
+    <div class="brand"><img src="icon.svg" alt=""> BetterNotes</div>
+    <button id="newNoteBtn" class="primary new-note">＋ New note</button>
+    <nav class="nav">
+      <button class="nav-item" data-view="all"><span>🗒️ All notes</span><span class="count"></span></button>
+      <button class="nav-item" data-view="pinned"><span>📌 Pinned</span><span class="count"></span></button>
+    </nav>
+    <div class="section-head"><span>Notebooks</span><button id="addNotebookBtn" class="icon-btn" title="New notebook">＋</button></div>
+    <ul id="notebookList" class="side-list"></ul>
+    <div class="section-head"><span>Tags</span></div>
+    <ul id="tagList" class="side-list"></ul>
+    <nav class="nav">
+      <button class="nav-item" data-view="trash"><span>🗑️ Trash</span><span class="count"></span></button>
+    </nav>
+    <div class="sidebar-footer">
+      <button id="importBtn" title="Import Evernote .enex or a BetterNotes backup">⬆ Import</button>
+      <button id="exportBtn" title="Download a backup of everything">⬇ Backup</button>
+      <button id="themeBtn" title="Toggle theme">Auto</button>
+    </div>
+  </aside>
+
+  <section id="listPane">
+    <header class="list-head">
+      <button id="menuBtn" class="icon-btn mobile-only" title="Menu">☰</button>
+      <div class="list-heading">
+        <h2 id="listTitle">All notes</h2>
+        <span id="listCount" class="muted"></span>
+      </div>
+      <select id="sortSelect" title="Sort">
+        <option value="updated">Last edited</option>
+        <option value="created">Date created</option>
+        <option value="title">Title (A–Z)</option>
+      </select>
+      <button id="newNoteBtn2" class="icon-btn mobile-only" title="New note">＋</button>
+    </header>
+    <div class="search-wrap">
+      <input id="search" type="search" placeholder="Search…  (press / )" autocomplete="off">
+    </div>
+    <button id="emptyTrashBtn" class="danger small" hidden>Empty trash</button>
+    <ul id="noteList"></ul>
+  </section>
+
+  <main id="editorPane">
+    <div id="emptyState" class="empty-state">
+      <p>Select a note or create a new one.</p>
+      <p class="muted"><kbd>Alt</kbd>+<kbd>N</kbd> new note · <kbd>/</kbd> search</p>
+    </div>
+    <div id="editorWrap" hidden>
+      <header class="editor-head">
+        <button id="backBtn" class="icon-btn mobile-only" title="Back">←</button>
+        <label class="nb-select">📓 <select id="notebookSelect" title="Move to notebook"></select></label>
+        <span id="saveStatus" class="muted"></span>
+        <span class="spacer"></span>
+        <button id="pinBtn" class="icon-btn" title="Pin note">📌</button>
+        <div class="menu-wrap">
+          <button id="moreBtn" class="icon-btn" title="More">⋯</button>
+          <div id="moreMenu" class="menu" hidden>
+            <button data-menu="duplicate">Duplicate</button>
+            <button data-menu="export-html">Export as HTML</button>
+            <button data-menu="export-md">Export as Markdown</button>
+            <button data-menu="print">Print</button>
+            <button data-menu="trash" class="danger-text">Move to trash</button>
+          </div>
+        </div>
+      </header>
+      <div id="trashBanner" class="banner" hidden>
+        This note is in the trash.
+        <button id="restoreBtn">Restore</button>
+        <button id="deleteForeverBtn" class="danger small">Delete forever</button>
+      </div>
+      <div id="toolbar" class="toolbar">
+        <button data-cmd="undo" title="Undo (Ctrl+Z)">↶</button>
+        <button data-cmd="redo" title="Redo (Ctrl+Y)">↷</button>
+        <span class="sep"></span>
+        <button data-block="p" title="Normal text">¶</button>
+        <button data-block="h1" title="Heading 1">H1</button>
+        <button data-block="h2" title="Heading 2">H2</button>
+        <button data-block="h3" title="Heading 3">H3</button>
+        <span class="sep"></span>
+        <button data-cmd="bold" title="Bold (Ctrl+B)"><b>B</b></button>
+        <button data-cmd="italic" title="Italic (Ctrl+I)"><i>I</i></button>
+        <button data-cmd="underline" title="Underline (Ctrl+U)"><u>U</u></button>
+        <button data-cmd="strikeThrough" title="Strikethrough"><s>S</s></button>
+        <button data-action="highlight" title="Highlight"><mark>H</mark></button>
+        <span class="sep"></span>
+        <button data-action="checklist" title="Checklist">☑</button>
+        <button data-cmd="insertUnorderedList" title="Bulleted list">•≡</button>
+        <button data-cmd="insertOrderedList" title="Numbered list">1≡</button>
+        <button data-cmd="outdent" title="Outdent">⇤</button>
+        <button data-cmd="indent" title="Indent">⇥</button>
+        <span class="sep"></span>
+        <button data-block="blockquote" title="Quote">❝</button>
+        <button data-block="pre" title="Code block">&lt;/&gt;</button>
+        <button data-action="link" title="Insert link">🔗</button>
+        <button data-action="image" title="Insert image">🖼</button>
+        <button data-action="attach" title="Attach file">📎</button>
+        <button data-action="table" title="Insert table">▦</button>
+        <button data-cmd="insertHorizontalRule" title="Divider">―</button>
+        <button data-action="date" title="Insert date/time">🕒</button>
+        <button data-cmd="removeFormat" title="Clear formatting">⌫</button>
+      </div>
+      <div id="editorScroll" class="editor-scroll">
+        <input id="titleInput" class="title-input" placeholder="Title" autocomplete="off">
+        <div id="tagBar" class="tag-bar">
+          <span id="tagChips"></span>
+          <input id="tagInput" list="tagSuggestions" placeholder="＋ Add tag" autocomplete="off">
+        </div>
+        <div id="editor" class="editor" contenteditable="true" spellcheck="true"></div>
+      </div>
+      <footer id="noteMeta" class="note-meta-bar muted"></footer>
+    </div>
+  </main>
+</div>
+
+<input type="file" id="imageInput" accept="image/*" multiple hidden>
+<input type="file" id="attachInput" multiple hidden>
+<input type="file" id="importInput" accept=".enex,.json,application/json" multiple hidden>
+<datalist id="tagSuggestions"></datalist>
+<div id="toast" class="toast" hidden></div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
