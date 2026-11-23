@@ -2,9 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>BetterNotes</title>
-  <meta name="description" content="A free, private, offline-first notes app.">
+  <meta name="description" content="Free, private notes and workout tracker.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="BetterNotes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="apple-touch-icon" href="icon-180.png">
   <meta name="theme-color" content="#1d7a4f">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -14,22 +19,39 @@
 <div id="app" data-pane="list">
   <aside id="sidebar">
     <div class="brand"><img src="icon.svg" alt=""> BetterNotes</div>
-    <button id="newNoteBtn" class="primary new-note">＋ New note</button>
-    <nav class="nav">
-      <button class="nav-item" data-view="all"><span>🗒️ All notes</span><span class="count"></span></button>
-      <button class="nav-item" data-view="pinned"><span>📌 Pinned</span><span class="count"></span></button>
-    </nav>
-    <div class="section-head"><span>Notebooks</span><button id="addNotebookBtn" class="icon-btn" title="New notebook">＋</button></div>
-    <ul id="notebookList" class="side-list"></ul>
-    <div class="section-head"><span>Tags</span></div>
-    <ul id="tagList" class="side-list"></ul>
-    <nav class="nav">
-      <button class="nav-item" data-view="trash"><span>🗑️ Trash</span><span class="count"></span></button>
-    </nav>
+    <div class="mode-switch" role="tablist">
+      <button data-mode="notes" class="on">📝 Notes</button>
+      <button data-mode="workouts">🏋️ Workouts</button>
+    </div>
+    <div id="notesNav" class="side-section">
+      <button id="newNoteBtn" class="primary new-note">＋ New note</button>
+      <nav class="nav">
+        <button class="nav-item" data-view="all"><span>🗒️ All notes</span><span class="count"></span></button>
+        <button class="nav-item" data-view="pinned"><span>📌 Pinned</span><span class="count"></span></button>
+      </nav>
+      <div class="section-head"><span>Notebooks</span><button id="addNotebookBtn" class="icon-btn" title="New notebook">＋</button></div>
+      <ul id="notebookList" class="side-list"></ul>
+      <div class="section-head"><span>Tags</span></div>
+      <ul id="tagList" class="side-list"></ul>
+      <nav class="nav">
+        <button class="nav-item" data-view="trash"><span>🗑️ Trash</span><span class="count"></span></button>
+      </nav>
+    </div>
+    <div id="workoutsNav" class="side-section">
+      <nav class="nav">
+        <button class="nav-item" data-wview="workout"><span>🏋️ Workout</span></button>
+        <button class="nav-item" data-wview="timer"><span>⏱ Timer</span></button>
+        <button class="nav-item" data-wview="history"><span>📅 History</span></button>
+        <button class="nav-item" data-wview="routines"><span>📋 Routines</span></button>
+        <button class="nav-item" data-wview="exercises"><span>📚 Exercises</span></button>
+      </nav>
+    </div>
+    <button id="syncStatus" class="sync-status" data-status="local">● This device only</button>
     <div class="sidebar-footer">
       <button id="importBtn" title="Import Evernote .enex or a BetterNotes backup">⬆ Import</button>
       <button id="exportBtn" title="Download a backup of everything">⬇ Backup</button>
       <button id="themeBtn" title="Toggle theme">Auto</button>
+      <button id="settingsBtn" title="Settings">⚙</button>
     </div>
   </aside>
 
@@ -124,7 +146,39 @@
       <footer id="noteMeta" class="note-meta-bar muted"></footer>
     </div>
   </main>
+  <main id="workoutPane">
+    <header class="wk-topbar">
+      <button id="wkMenuBtn" class="icon-btn" title="Menu">☰</button>
+      <span id="wkTopTitle">Workout</span>
+    </header>
+    <div id="wkContent" class="wk-content"></div>
+    <nav id="wkTabs" class="wk-tabs">
+      <button data-wview="workout"><span>🏋️</span>Workout</button>
+      <button data-wview="timer"><span>⏱</span>Timer</button>
+      <button data-wview="history"><span>📅</span>History</button>
+      <button data-wview="routines"><span>📋</span>Routines</button>
+      <button data-wview="exercises"><span>📚</span>Exercises</button>
+    </nav>
+  </main>
 </div>
+
+<div id="wkModal" class="modal" hidden><div id="wkModalCard" class="modal-card" role="dialog" aria-modal="true"></div></div>
+<div id="timerBar" class="timer-bar" hidden></div>
+
+<dialog id="settingsDialog" class="settings-dialog">
+  <form id="settingsForm" class="form">
+    <div class="modal-head"><h2>Settings</h2><button type="button" id="settingsClose" class="icon-btn">✕</button></div>
+    <h3 class="wk-h3">Home server sync</h3>
+    <p id="serverInfo" class="small"></p>
+    <p id="syncInfo" class="small muted"></p>
+    <label id="tokenRow">Access token <small class="muted">(only if you set BN_TOKEN on the server)</small><input class="text-input" name="token" type="password" autocomplete="off"></label>
+    <button type="button" id="syncNowBtn" class="ghost small">Sync now</button>
+    <h3 class="wk-h3">Workouts</h3>
+    <label>Weight units<select class="text-input" name="units"><option value="lb">Pounds (lb, miles)</option><option value="kg">Kilograms (kg, km)</option></select></label>
+    <label>Default rest between sets<select class="text-input" name="rest"><option value="30">0:30</option><option value="45">0:45</option><option value="60">1:00</option><option value="75">1:15</option><option value="90">1:30</option><option value="120">2:00</option><option value="150">2:30</option><option value="180">3:00</option></select></label>
+    <button class="primary" type="submit">Save</button>
+  </form>
+</dialog>
 
 <input type="file" id="imageInput" accept="image/*" multiple hidden>
 <input type="file" id="attachInput" multiple hidden>

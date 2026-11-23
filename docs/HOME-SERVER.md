@@ -1,0 +1,188 @@
+# Raspberry Pi home server plan
+
+This guide turns a Raspberry Pi into your own private cloud. It starts with BetterNotes
+(notes + workouts + timer), runs everything in Docker, and leaves room to add more services later.
+
+```
+ iPhone / Apple Watch ─┐                        ┌───────────── Raspberry Pi ─────────────┐
+ Laptop / desktop  ────┼── Tailscale (HTTPS) ──▶│  tailscale serve :443 ──▶ :8080        │
+ Any browser at home ──┘   or LAN http://pi:8080│  Docker: betternotes (Node)            │
+                                                │    • serves the web app                │
+                                                │    • /api/sync  (notes, workouts…)     │
+                                                │    • /api/push  (timer → phone/watch)  │
+                                                │  volume: betternotes-data (JSON files) │
+                                                │  future: more containers…              │
+                                                └────────────────────────────────────────┘
+```
+
+Every device keeps a full offline copy in its browser and syncs with the Pi whenever it can
+reach it. If the Pi is off, everything still works, and changes sync later.
+
+---
+
+## Phase 1: Set up the Pi
+
+**Hardware**
+- Raspberry Pi 4 or 5 (2 GB RAM is plenty; a Pi 3B+ works too)
+- A good power supply, ideally wired Ethernet
+- Storage: a 32 GB+ microSD card works. A USB SSD is faster and survives much longer.
+
+**Operating system**
+1. On your computer, install **Raspberry Pi Imager** and choose **Raspberry Pi OS Lite (64-bit)**.
+2. In the Imager's settings (⚙): set a hostname (e.g. `pi`), username and password, Wi-Fi if you
+   need it, and **enable SSH**.
+3. Flash the card, boot the Pi, then from your computer: `ssh <user>@pi.local`
+4. Update it:
+   ```bash
+   sudo apt update && sudo apt full-upgrade -y && sudo reboot
+   ```
+
+**Docker**
+```bash
+curl -fsSL https://get.docker.com | sh
+sudo usermod -aG docker $USER     # then log out and back in
+docker run --rm hello-world        # sanity check
+```
+
+## Phase 2: Run BetterNotes
+
+```bash
+sudo apt install -y git
+git clone https://github.com/<you>/BetterNotes.git
+cd BetterNotes
+cp .env.example .env
+nano .env                          # set VAPID_SUBJECT to mailto:<your email>; optionally BN_TOKEN
+docker compose up -d --build       # first build takes a few minutes on a Pi
+docker compose logs -f             # Ctrl+C to stop following
+```
+
+Open `http://pi.local:8080` (or `http://<pi-ip>:8080`) on any device at home. The sidebar shows
+**● Synced** when it's connected to the Pi.
+
+> Over plain `http://` on your LAN, notes, workouts and sync all work. Offline mode,
+> installing to the iPhone Home Screen, and Apple Watch alerts need **HTTPS**. Phase 3 adds it.
+
+**Access token (optional).** If `BN_TOKEN` is set in `.env`, enter the same value on each device in
+**⚙ Settings → Access token**. Use it if anyone else is on your Wi-Fi or tailnet.
+
+## Phase 3: HTTPS and access away from home (Tailscale)
+
+Tailscale gives the Pi a private HTTPS address that works from anywhere (gym, work, cellular)
+without opening ports on your router. It's free for personal use.
+
+On the Pi:
+```bash
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up                       # log in with the link it prints
+```
+In the Tailscale admin console (login.tailscale.com) go to **DNS**, enable **MagicDNS** and **HTTPS Certificates**.
+Then, on the Pi:
+```bash
+sudo tailscale serve --bg 8080
+tailscale serve status                  # shows your URL, e.g. https://pi.tailXXXX.ts.net
+```
+Install the Tailscale app on your iPhone (and laptop) and sign in with the same account.
+Your BetterNotes URL is now `https://pi.<your-tailnet>.ts.net`.
+
+> **Don't** port-forward 8080 on your router to expose BetterNotes to the internet. Keep it behind Tailscale.
+
+## Phase 4: iPhone and Apple Watch
+
+Apple Watch can't run web apps, but it **mirrors iPhone notifications**. BetterNotes uses that:
+when a rest or interval timer ends, the Pi sends a Web Push notification and your watch taps your wrist.
+
+1. On the iPhone, open your `https://…ts.net` URL in **Safari**.
+2. Tap **Share → Add to Home Screen**, then open BetterNotes **from the Home Screen icon**.
+   (iOS only allows push notifications for Home Screen web apps, iOS 16.4 or later.)
+3. Go to **Workouts → Timer**. In the **Apple Watch & lock-screen alerts** card, tap **Turn on alerts** and allow notifications.
+4. Tap **Send test (5 s)** and lock your phone. The watch should buzz.
+5. If the watch stays quiet, open the **Watch** app on your iPhone, go to **Notifications**, scroll to
+   BetterNotes and make sure **Mirror iPhone Alerts** is on.
+
+How it behaves:
+- Checking off a set starts the rest timer, and the Pi schedules an alert for when it ends.
+  Pausing, skipping, ±15 s and Reset reschedule or cancel the alert.
+- Interval timers (Tabata, EMOM, custom) alert on every work/rest change.
+- iOS mirrors to the watch only while the iPhone is **locked or asleep**. That's how iOS routes
+  notifications. With the phone in your pocket at the gym, that's exactly the situation you're in.
+- While the app is open on screen you also get beeps and the screen stays awake.
+
+Android phones and desktop Chrome/Edge/Firefox support the same alerts (no Home Screen step needed).
+
+## Phase 5: Backups and updates
+
+**Nightly backup of the server data:**
+```bash
+crontab -e
+# add:
+0 3 * * * cd /home/<user>/BetterNotes && ./scripts/backup.sh >> backups/backup.log 2>&1
+```
+Backups land in `BetterNotes/backups/` (the last 14 are kept). Copy them off the Pi now and then,
+for example to a USB drive or another computer. Restore with `./scripts/restore.sh backups/<file>.tar.gz`.
+
+You can also download a full JSON backup from inside the app (**⬇ Backup**), which you can import on any device.
+
+**Update BetterNotes:**
+```bash
+cd ~/BetterNotes && git pull && docker compose up -d --build
+```
+
+**Keep the Pi patched:** `sudo apt update && sudo apt full-upgrade -y` monthly, or install
+`unattended-upgrades`.
+
+## Phase 6: Add more services
+
+The repo's `docker-compose.yml` is the start of your home-server stack. Each new service gets
+its own container, port and volume:
+
+```yaml
+services:
+  betternotes:
+    # …as is…
+
+  my-next-app:
+    build: ./my-next-app         # or image: someone/app:1.2.3
+    restart: unless-stopped
+    ports:
+      - "8081:8080"
+    volumes:
+      - my-next-app-data:/data
+
+volumes:
+  betternotes-data:
+  my-next-app-data:
+```
+
+Expose it over HTTPS on another port of the same Tailscale name:
+```bash
+sudo tailscale serve --bg --https=8443 8081     # → https://pi.<tailnet>.ts.net:8443
+```
+
+Ideas that fit well on a Pi: a recipe/meal planner, a budget tracker, a family calendar, or
+photo backup. BetterNotes' server (`server/server.js`) is a small, dependency-light template you can
+copy for your own apps: static files + JSON-file storage + sync + push.
+
+## Roadmap
+
+| Phase | What | Status |
+|---|---|---|
+| 1–2 | Pi + Docker + BetterNotes with sync | ✅ ready |
+| 3 | HTTPS / remote access via Tailscale | ✅ documented |
+| 4 | iPhone Home Screen app + Apple Watch timer alerts (Web Push) | ✅ ready |
+| 5 | Automated backups | ✅ scripts included |
+| Next | Native watchOS timer app (SwiftUI) that talks to the Pi | needs a Mac with Xcode; a free Apple ID works but re-signing is needed every 7 days ($99/yr developer account avoids this) |
+| Next | Workout charts (progress per exercise), body-weight log | planned |
+| Next | More services on the same Pi (see Phase 6) | your call |
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| Sidebar says **● This device only** | The page isn't being served by the Pi (e.g. you opened a local file or GitHub Pages copy). Open the Pi's URL. |
+| **● Needs access token** | Enter `BN_TOKEN` from `.env` in ⚙ Settings. |
+| Alert card says "Opened over HTTPS ✗" | Use the `https://…ts.net` address, not `http://pi.local:8080`. |
+| No watch buzz | Lock the iPhone; check Watch app → Notifications → BetterNotes → Mirror iPhone Alerts; re-tap **Turn on alerts**. |
+| Container keeps restarting | `docker compose logs betternotes`. |
+| Start over with empty server data | `docker compose down -v` (deletes the volume! back up first). Devices re-upload their local data on next sync. |
+
+Server settings (environment variables): `PORT`, `DATA_DIR`, `BN_TOKEN`, `BN_NAME`, `VAPID_SUBJECT`, `TZ`.

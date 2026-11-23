@@ -1,4 +1,7 @@
 import { db } from './db.js';
+import { initSync, onSyncStatus, syncNow, syncState } from './sync.js';
+import { getToken, setToken, serverHealth } from './api.js';
+import { initWorkouts } from './workouts.js';
 import { sanitizeHTML, htmlToText, escapeHTML as esc } from './sanitize.js';
 import { parseEnex } from './enex.js';
 
@@ -26,6 +29,7 @@ const state = {
 };
 
 let saveTimer = null;
+let workouts = null;
 let dirty = false;
 let savedRange = null;
 const channel = 'BroadcastChannel' in window ? new BroadcastChannel('betternotes') : null;
@@ -120,7 +124,7 @@ function highlight(text, terms) {
 
 async function persist(note) {
   try {
-    await db.put('notes', note);
+    await db.save('notes', note);
     channel?.postMessage('changed');
   } catch (err) {
     console.error(err);
@@ -172,7 +176,7 @@ function isBlank(n) {
 async function discardIfBlank(n) {
   if (n && !n.trashed && isBlank(n)) {
     state.notes = state.notes.filter((x) => x.id !== n.id);
-    await db.del('notes', n.id);
+    await db.remove('notes', n.id);
   }
 }
 
@@ -401,7 +405,7 @@ async function restoreNote(n) {
 async function deleteForever(n) {
   if (!confirm(`Permanently delete “${n.title || 'Untitled'}”? This cannot be undone.`)) return;
   state.notes = state.notes.filter((x) => x.id !== n.id);
-  await db.del('notes', n.id);
+  await db.remove('notes', n.id);
   channel?.postMessage('changed');
   closeEditor();
   render();
@@ -410,7 +414,7 @@ async function deleteForever(n) {
 async function emptyTrash() {
   const trashed = state.notes.filter((n) => n.trashed);
   if (!trashed.length || !confirm(`Permanently delete ${trashed.length} note(s) in the trash?`)) return;
-  await db.bulkDel('notes', trashed.map((n) => n.id));
+  await db.remove('notes', trashed.map((n) => n.id));
   state.notes = state.notes.filter((n) => !n.trashed);
   channel?.postMessage('changed');
   if (!current()) closeEditor();
@@ -429,9 +433,9 @@ function setView(v) {
 async function addNotebook() {
   const name = prompt('Notebook name')?.trim();
   if (!name) return;
-  const nb = { id: uid(), name, createdAt: Date.now() };
+  const nb = { id: uid(), name, createdAt: Date.now(), updatedAt: Date.now() };
   state.notebooks.push(nb);
-  await db.put('notebooks', nb);
+  await db.save('notebooks', nb);
   channel?.postMessage('changed');
   setView({ type: 'notebook', id: nb.id });
 }
@@ -441,7 +445,8 @@ async function renameNotebook(id) {
   const name = prompt('Rename notebook', nb.name)?.trim();
   if (!name || name === nb.name) return;
   nb.name = name;
-  await db.put('notebooks', nb);
+  nb.updatedAt = Date.now();
+  await db.save('notebooks', nb);
   channel?.postMessage('changed');
   render();
 }
@@ -453,9 +458,9 @@ async function deleteNotebook(id) {
   if (!confirm(`Delete notebook “${nb.name}”?${notes.length ? ` Its ${notes.length} note(s) will be moved to the trash.` : ''}`)) return;
   await flushSave();
   notes.forEach((n) => { n.trashed = true; n.pinned = false; n.updatedAt = Date.now(); });
-  await db.bulkPut('notes', notes);
+  await db.save('notes', notes);
   state.notebooks = state.notebooks.filter((b) => b.id !== id);
-  await db.del('notebooks', id);
+  await db.remove('notebooks', id);
   if (store.get('bn.defaultNb') === id) store.set('bn.defaultNb', state.notebooks[0].id);
   channel?.postMessage('changed');
   if (current()?.trashed) closeEditor();
@@ -466,8 +471,8 @@ async function renameTag(tag) {
   const name = prompt('Rename tag', tag)?.trim();
   if (!name || name === tag) return;
   const changed = state.notes.filter((n) => n.tags.includes(tag));
-  changed.forEach((n) => { n.tags = [...new Set(n.tags.map((t) => (t === tag ? name : t)))]; });
-  await db.bulkPut('notes', changed);
+  changed.forEach((n) => { n.tags = [...new Set(n.tags.map((t) => (t === tag ? name : t)))]; n.updatedAt = Date.now(); });
+  await db.save('notes', changed);
   channel?.postMessage('changed');
   if (state.view.type === 'tag' && state.view.tag === tag) state.view.tag = name;
   render();
@@ -477,8 +482,8 @@ async function renameTag(tag) {
 async function deleteTag(tag) {
   if (!confirm(`Remove tag “${tag}” from all notes?`)) return;
   const changed = state.notes.filter((n) => n.tags.includes(tag));
-  changed.forEach((n) => { n.tags = n.tags.filter((t) => t !== tag); });
-  await db.bulkPut('notes', changed);
+  changed.forEach((n) => { n.tags = n.tags.filter((t) => t !== tag); n.updatedAt = Date.now(); });
+  await db.save('notes', changed);
   channel?.postMessage('changed');
   if (state.view.type === 'tag' && state.view.tag === tag) state.view = { type: 'all' };
   render();
@@ -699,7 +704,7 @@ a.attachment{display:inline-block;border:1px solid #ddd;border-radius:8px;paddin
 
 function exportBackup() {
   flushSave();
-  const data = { app: 'BetterNotes', version: 1, exportedAt: new Date().toISOString(), notebooks: state.notebooks, notes: state.notes };
+  const data = { app: 'BetterNotes', version: 2, exportedAt: new Date().toISOString(), notebooks: state.notebooks, notes: state.notes, ...workouts.exportData() };
   download(`betternotes-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(data), 'application/json');
   store.set('bn.lastBackup', String(Date.now()));
   toast('Backup downloaded');
@@ -724,9 +729,9 @@ function normalizeNote(raw, fallbackNb) {
 async function findOrCreateNotebook(name) {
   let nb = state.notebooks.find((b) => b.name.toLowerCase() === name.toLowerCase());
   if (!nb) {
-    nb = { id: uid(), name, createdAt: Date.now() };
+    nb = { id: uid(), name, createdAt: Date.now(), updatedAt: Date.now() };
     state.notebooks.push(nb);
-    await db.put('notebooks', nb);
+    await db.save('notebooks', nb);
   }
   return nb;
 }
@@ -740,24 +745,32 @@ async function importFiles(files) {
       if (/\.json$/i.test(file.name) || text.trimStart().startsWith('{')) {
         const data = JSON.parse(text);
         if (!Array.isArray(data.notes)) throw new Error('Not a BetterNotes backup.');
-        const nbs = (data.notebooks || []).filter((b) => b && b.id && b.name).map((b) => ({ id: String(b.id), name: String(b.name), createdAt: Number(b.createdAt) || Date.now() }));
+        const nbs = (data.notebooks || []).filter((b) => b && b.id && b.name).map((b) => ({ id: String(b.id), name: String(b.name), createdAt: Number(b.createdAt) || Date.now(), updatedAt: Number(b.updatedAt) || Date.now() }));
         const newNbs = nbs.filter((b) => !state.notebooks.some((x) => x.id === b.id));
         state.notebooks.push(...newNbs);
-        await db.bulkPut('notebooks', newNbs);
+        await db.save('notebooks', newNbs);
         const fallback = defaultNotebookId();
         const incoming = data.notes.map((n) => normalizeNote(n, fallback)).filter((n) => {
           const ex = state.notes.find((x) => x.id === n.id);
           return !ex || ex.updatedAt < n.updatedAt;
         });
         state.notes = state.notes.filter((x) => !incoming.some((n) => n.id === x.id)).concat(incoming);
-        await db.bulkPut('notes', incoming);
+        await db.save('notes', incoming);
         total += incoming.length;
+        // Workout data (backups from v2+)
+        for (const store of ['workouts', 'routines', 'exercises']) {
+          if (!Array.isArray(data[store])) continue;
+          const have = new Map((await db.all(store)).map((r) => [r.id, r]));
+          const fresh = data[store].filter((r) => r && r.id && (!have.has(r.id) || (have.get(r.id).updatedAt || 0) < (r.updatedAt || 0)));
+          await db.save(store, fresh);
+        }
+        await workouts.reload();
       } else {
         const parsed = parseEnex(text);
         const nb = await findOrCreateNotebook(file.name.replace(/\.enex$/i, '') || 'Imported');
         const notes = parsed.map((p) => ({ id: uid(), notebookId: nb.id, pinned: false, trashed: false, ...p }));
         state.notes.push(...notes);
-        await db.bulkPut('notes', notes);
+        await db.save('notes', notes);
         total += notes.length;
       }
     } catch (err) {
@@ -1011,6 +1024,7 @@ function bindEvents() {
   document.addEventListener('keydown', (e) => {
     const typing = e.target.closest?.('input, textarea, select, [contenteditable="true"]');
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); flushSave(); }
+    else if (app.dataset.mode !== 'notes') return;
     else if (e.altKey && e.key.toLowerCase() === 'n') { e.preventDefault(); newNote(); }
     else if (e.key === '/' && !typing) { e.preventDefault(); setPane('list'); $('#search').focus(); }
   });
@@ -1019,24 +1033,109 @@ function bindEvents() {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave(); });
 
   // Keep multiple tabs in sync
-  channel?.addEventListener('message', async () => {
-    const [notes, notebooks] = await Promise.all([db.all('notes'), db.all('notebooks')]);
-    const open = current();
-    const fresh = open && notes.find((n) => n.id === open.id);
-    if (open && dirty && fresh) Object.assign(fresh, { title: open.title, content: open.content, text: open.text });
-    state.notes = notes;
-    state.notebooks = notebooks;
-    render();
-    if (open && !dirty) {
-      if (!fresh) closeEditor();
-      else if (fresh.updatedAt !== open.updatedAt) openNote(fresh.id);
-    }
-  });
+  channel?.addEventListener('message', reloadFromDB);
+
+  // Notes / Workouts switcher
+  document.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => {
+    if (b.dataset.mode === 'notes') { setMode('notes'); history.replaceState(null, '', '#notes'); }
+    else workouts.show(store.get('bn.wview', 'workout'));
+  }));
+  $('#wkMenuBtn').addEventListener('click', () => setPane('sidebar'));
+  window.addEventListener('hashchange', routeFromHash);
+
+  // Settings
+  $('#settingsBtn').addEventListener('click', openSettings);
+  $('#syncStatus').addEventListener('click', openSettings);
+  $('#settingsForm').addEventListener('submit', saveSettings);
+  $('#settingsClose').addEventListener('click', () => $('#settingsDialog').close());
+  $('#syncNowBtn').addEventListener('click', async () => { await serverHealth(true); syncNow(); });
+}
+
+/** Fill in missing fields so a malformed or older record can't break the UI. */
+function fixNote(n) {
+  return { title: '', content: '', text: '', notebookId: 'default', pinned: false, trashed: false, createdAt: 0, updatedAt: 0, ...n, tags: Array.isArray(n.tags) ? n.tags : [] };
+}
+
+/** Reload everything from IndexedDB (after another tab or the server changed data). */
+async function reloadFromDB() {
+  const [rawNotes, notebooks] = await Promise.all([db.all('notes'), db.all('notebooks')]);
+  const notes = rawNotes.map(fixNote);
+  const open = current();
+  const fresh = open && notes.find((n) => n.id === open.id);
+  if (open && dirty && fresh) Object.assign(fresh, { title: open.title, content: open.content, text: open.text });
+  state.notes = notes;
+  state.notebooks = notebooks;
+  render();
+  if (open && !dirty) {
+    if (!fresh) closeEditor();
+    else if (fresh.updatedAt !== open.updatedAt && document.activeElement !== editor && document.activeElement !== titleInput) openNote(fresh.id);
+  }
+  await workouts.reload();
+}
+
+/* ---------------- Modes & routing ---------------- */
+
+function setMode(mode) {
+  if (app.dataset.mode === mode) return;
+  if (mode === 'workouts') flushSave();
+  app.dataset.mode = mode;
+  store.set('bn.mode', mode);
+  document.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
+  if (mode === 'notes') setPane(state.currentId && matchMedia('(max-width: 800px)').matches ? 'editor' : 'list');
+  else setPane('list');
+  workouts?.updateBar();
+}
+
+function routeFromHash() {
+  const h = location.hash.slice(1);
+  if (workouts.views.includes(h)) { store.set('bn.wview', h); workouts.show(h); }
+  else if (h === 'notes') setMode('notes');
+}
+
+/* ---------------- Settings ---------------- */
+
+function settings() {
+  return { units: store.get('bn.units', 'lb'), rest: Number(store.get('bn.rest', '90')) || 90 };
+}
+
+async function openSettings() {
+  const f = $('#settingsForm');
+  f.units.value = settings().units;
+  f.rest.value = String(settings().rest);
+  f.token.value = getToken();
+  const h = await serverHealth(true);
+  $('#serverInfo').innerHTML = h
+    ? `Connected to your home server <b>${esc(h.name || 'BetterNotes')}</b>${h.auth ? ' (access token required)' : ''}.`
+    : 'No home server detected. Data is stored in this browser only. See <code>docs/HOME-SERVER.md</code> to set up your Raspberry Pi.';
+  $('#tokenRow').hidden = !h;
+  $('#syncNowBtn').hidden = !h;
+  $('#settingsDialog').showModal();
+}
+
+function saveSettings(e) {
+  e.preventDefault();
+  const f = e.target;
+  store.set('bn.units', f.units.value);
+  store.set('bn.rest', f.rest.value);
+  if (f.token.value !== getToken()) { setToken(f.token.value.trim()); syncNow(); }
+  $('#settingsDialog').close();
+  workouts.render();
+  toast('Settings saved');
+}
+
+function renderSyncStatus(st) {
+  const el = $('#syncStatus');
+  const labels = { local: '● This device only', offline: '● Offline', syncing: '● Syncing…', synced: '● Synced', error: '● Sync error', auth: '● Needs access token' };
+  el.textContent = labels[st.status] || st.status;
+  el.dataset.status = st.status;
+  el.title = st.message || '';
+  const info = $('#syncInfo');
+  if (info) info.textContent = st.message || '';
 }
 
 /* ---------------- Init ---------------- */
 
-const WELCOME = `<p>BetterNotes is a free, private notes app that runs entirely in your browser. Nothing is sent to a server.</p>
+const WELCOME = `<p>BetterNotes is a free, private notes and workout app. It runs in your browser and can sync through your own home server (a Raspberry Pi). Nothing goes to anyone else’s cloud.</p>
 <h2>Things to try</h2>
 <ul class="checklist">
 <li data-checked="true">Open BetterNotes</li>
@@ -1055,26 +1154,45 @@ async function init() {
   try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch { /* ignore */ }
 
   [state.notes, state.notebooks] = await Promise.all([db.all('notes'), db.all('notebooks')]);
+  state.notes = state.notes.map(fixNote);
   if (!state.notebooks.length) {
-    const nb = { id: uid(), name: 'My Notebook', createdAt: Date.now() };
+    // Fixed ids so that new devices merge their defaults instead of duplicating them.
+    const nb = { id: 'default', name: 'My Notebook', createdAt: 0, updatedAt: 0 };
     state.notebooks.push(nb);
-    await db.put('notebooks', nb);
+    await db.save('notebooks', nb);
     if (!state.notes.length) {
-      const now = Date.now();
-      const n = { id: uid(), title: 'Welcome to BetterNotes 👋', content: WELCOME, text: htmlToText(WELCOME), notebookId: nb.id, tags: ['getting-started'], pinned: true, trashed: false, createdAt: now, updatedAt: now };
+      const now = Date.UTC(2025, 0, 1); // old timestamp: never overwrites your edits from another device
+      const n = { id: 'welcome', title: 'Welcome to BetterNotes 👋', content: WELCOME, text: htmlToText(WELCOME), notebookId: nb.id, tags: ['getting-started'], pinned: true, trashed: false, createdAt: now, updatedAt: now };
       state.notes.push(n);
-      await db.put('notes', n);
+      await db.save('notes', n);
     }
   }
   // Repair notes whose notebook disappeared
   const orphans = state.notes.filter((n) => !state.notebooks.some((b) => b.id === n.notebookId));
   if (orphans.length) {
     orphans.forEach((n) => (n.notebookId = state.notebooks[0].id));
-    await db.bulkPut('notes', orphans);
+    await db.save('notes', orphans);
   }
+
+  workouts = initWorkouts({
+    toast,
+    uid,
+    settings,
+    isVisible: () => app.dataset.mode === 'workouts',
+    openWorkouts: (view) => { setMode('workouts'); if (view) workouts.show(view); },
+  });
+  await workouts.reload();
 
   bindEvents();
   render();
+  app.dataset.mode = '';
+  const h = location.hash.slice(1);
+  if (workouts.views.includes(h)) routeFromHash();
+  else if (h !== 'notes' && store.get('bn.mode', 'notes') === 'workouts') workouts.show(store.get('bn.wview', 'workout'));
+  else setMode('notes');
+
+  onSyncStatus(renderSyncStatus);
+  initSync({ onRemoteChange: reloadFromDB });
   const last = store.get('bn.last');
   if (window.matchMedia('(min-width: 801px)').matches) {
     const target = state.notes.find((n) => n.id === last && !n.trashed) || visibleNotes()[0];

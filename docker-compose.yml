@@ -1,0 +1,30 @@
+# BetterNotes on a Raspberry Pi.
+#   1. cp .env.example .env   (and edit it)
+#   2. docker compose up -d --build
+#   3. open http://<pi-address>:8080  (or your Tailscale HTTPS address, see docs/HOME-SERVER.md)
+#
+# More home-server services can be added under `services:` later. Give each its own port
+# and volume, then expose it over HTTPS with `tailscale serve`.
+services:
+  betternotes:
+    build: .
+    image: betternotes:latest
+    container_name: betternotes
+    restart: unless-stopped
+    ports:
+      - "${BN_PORT:-8080}:8080"
+    environment:
+      BN_TOKEN: ${BN_TOKEN:-}
+      BN_NAME: ${BN_NAME:-BetterNotes}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@betternotes.local}
+      TZ: ${TZ:-America/New_York}
+    volumes:
+      - betternotes-data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+volumes:
+  betternotes-data:
