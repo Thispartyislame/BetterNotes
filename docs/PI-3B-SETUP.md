@@ -136,14 +136,14 @@ Layout: one folder per book (or one `.m4b` file per book), optionally inside aut
 ```bash
 sudo apt install -y git
 cd ~
-git clone -b claude/loving-pascal-lmy76v https://github.com/thispartyislame/BetterNotes.git
+git clone -b claude/ecstatic-edison-01zow6 https://github.com/thispartyislame/BetterNotes.git
 cd BetterNotes
 cp .env.example .env
 openssl rand -hex 24          # copy this: it's your BetterNotes server password (BN_TOKEN)
 nano .env
 ```
 
-> Once this branch is merged into the repository's main branch, you can drop `-b claude/loving-pascal-lmy76v`.
+> Once this branch is merged into the repository's main branch, you can drop `-b claude/ecstatic-edison-01zow6`.
 
 In `nano`, set these lines. Remove the `#` from the start of the Pi-hole lines.
 
