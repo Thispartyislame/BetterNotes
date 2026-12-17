@@ -18,10 +18,23 @@ services:
       BN_NAME: ${BN_NAME:-BetterNotes}
       VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@betternotes.local}
       TZ: ${TZ:-America/New_York}
+      # Where the server looks for books inside the container. Normally just /audiobooks.
+      # With a USB stick, BN_AUDIOBOOKS_SUBDIR names the stick's mount point inside BN_AUDIOBOOKS.
+      AUDIOBOOKS_DIR: /audiobooks/${BN_AUDIOBOOKS_SUBDIR:-}
     volumes:
       - betternotes-data:/data
       # Your audiobooks folder on the Pi, read-only. One folder (or one .m4b) per book.
-      - ${BN_AUDIOBOOKS:-./audiobooks}:/audiobooks:ro
+      # For a USB stick that you unplug and plug back in, see docs/PI-3B-SETUP.md
+      # ("Audiobooks on a USB stick"): there BN_AUDIOBOOKS is the folder *above* the stick's
+      # mount point and BN_AUDIOBOOKS_PROPAGATION=rslave, so the container sees the stick
+      # come and go without a restart.
+      - type: bind
+        source: ${BN_AUDIOBOOKS:-./audiobooks}
+        target: /audiobooks
+        read_only: true
+        bind:
+          create_host_path: true
+          propagation: ${BN_AUDIOBOOKS_PROPAGATION:-rprivate}
     logging:
       driver: json-file
       options:

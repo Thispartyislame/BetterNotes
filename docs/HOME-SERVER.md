@@ -83,6 +83,11 @@ choose, and your listening position syncs, so you can stop on your phone and car
    The folder is mounted read-only. BetterNotes never changes your files.
 3. In the app, open **Books** and press **Refresh** after copying in new books (it also rescans by itself every minute or so).
 
+**Books on a USB stick instead?** If you'd rather load books from your laptop (pull the stick, copy, plug it back in),
+follow [PI-3B-SETUP.md → 13. Audiobooks on a USB stick](PI-3B-SETUP.md#13-audiobooks-on-a-usb-stick). It works on any Pi.
+The stick is mounted read-only and only holds audiobooks; BetterNotes' own data and backups stay on the SD card.
+Don't rename a book's folder after you've started it, or you'll lose your place in that book.
+
 Folder layouts it understands:
 ```
 audiobooks/
@@ -214,10 +219,13 @@ copy for your own apps: static files + JSON-file storage + sync + push.
 | Sidebar says **Needs server password** | Enter `BN_TOKEN` from `.env` in **Settings → Sync → Server password**. |
 | Alert card says "Opened over HTTPS ✗" | Use the `https://…ts.net` address, not `http://pi.local:8080`. |
 | No watch buzz | Lock the iPhone; check Watch app → Notifications → BetterNotes → Mirror iPhone Alerts; re-tap **Turn on alerts**. |
+| Books disappeared after swapping the USB stick | Press **Refresh**. See the USB stick steps in [PI-3B-SETUP.md](PI-3B-SETUP.md#13-audiobooks-on-a-usb-stick). |
 | A book doesn't show up | Check it's inside `BN_AUDIOBOOKS`, press **Refresh**, and look for `Audiobooks: N found` in `docker compose logs`. |
 | Book shows but won't play | The browser may not support the format (see Audiobooks above). Convert it to MP3 or M4B. |
 | Container keeps restarting | `docker compose logs betternotes`. |
 | Start over with empty server data | `docker compose down -v` (deletes the volume! back up first). Devices re-upload their local data on next sync. |
 
 Server settings (environment variables): `PORT`, `DATA_DIR`, `AUDIOBOOKS_DIR`, `BN_TOKEN`, `BN_NAME`, `VAPID_SUBJECT`, `TZ`.
-In Docker, set `BN_AUDIOBOOKS` in `.env` (the folder on the Pi); it's mounted at `AUDIOBOOKS_DIR=/audiobooks` inside the container.
+In Docker, set `BN_AUDIOBOOKS` in `.env` (the folder on the Pi); it's mounted read-only at `/audiobooks` inside the container.
+For a USB stick, `BN_AUDIOBOOKS_SUBDIR` and `BN_AUDIOBOOKS_PROPAGATION` are set too (see PI-3B-SETUP.md section 13); Compose then sets
+`AUDIOBOOKS_DIR=/audiobooks/<BN_AUDIOBOOKS_SUBDIR>`.

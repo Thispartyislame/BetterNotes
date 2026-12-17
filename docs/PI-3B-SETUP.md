@@ -12,7 +12,7 @@ Plan on about an hour. Every command runs on the Pi over SSH unless the step say
  Phone / laptop ──▶ router ──▶ Raspberry Pi 3B (wired)
                                ├─ BetterNotes  http://pi.local:8080   (https://pi.<tailnet>.ts.net with Tailscale)
                                ├─ Pi-hole      http://pi.local/admin  + DNS on port 53
-                               └─ audiobooks   ~/audiobooks or a USB drive
+                               └─ audiobooks   ~/audiobooks or a USB stick
 ```
 
 ---
@@ -22,7 +22,7 @@ Plan on about an hour. Every command runs on the Pi over SSH unless the step say
 - Raspberry Pi 3B (or 3B+) with its **5 V 2.5 A micro-USB power supply**. A weak phone charger causes random crashes.
 - **microSD card, 32 GB or larger, rated A1 or A2** (e.g. SanDisk Extreme or Samsung EVO).
 - **Ethernet cable** to your router. Pi-hole should be wired: the 3B's Wi-Fi is slow and drops more often.
-- Optional: a **USB drive** for audiobooks, if they don't fit on the card.
+- Optional: a **USB flash stick** for audiobooks, if they don't fit on the card or you'd rather load books from your laptop (section 13).
 - A computer to flash the card and type commands from.
 
 The 3B has 1 GB of memory. BetterNotes (~60 MB), Pi-hole (~100 MB) and Tailscale (~30 MB) fit easily
@@ -124,17 +124,9 @@ scp -r "Andy Weir/Project Hail Mary" <user>@pi.local:~/audiobooks/
 
 On Windows, **WinSCP** or **FileZilla** (SFTP to `pi.local`) let you drag and drop instead.
 
-**Option B: on a USB drive.** Copy the books onto the drive from your computer, plug it into the Pi, then:
-
-```bash
-lsblk -f                                   # find it, e.g. sda1, and note its UUID
-sudo mkdir -p /mnt/audiobooks
-echo 'UUID=<the-uuid> /mnt/audiobooks auto defaults,nofail 0 0' | sudo tee -a /etc/fstab
-sudo systemctl daemon-reload && sudo mount -a
-ls /mnt/audiobooks                         # your books should be listed
-```
-
-`nofail` lets the Pi still boot if the drive is unplugged.
+**Option B: on a USB stick.** Handy if you'd rather copy books from your laptop: pull the stick,
+copy books onto it, plug it back in. Set it up with [section 13](#13-audiobooks-on-a-usb-stick),
+steps 13.1 to 13.3, now; then come back here. Step 7 tells you which `.env` lines to set.
 
 Layout: one folder per book (or one `.m4b` file per book), optionally inside author folders. See
 [HOME-SERVER.md → Audiobooks](HOME-SERVER.md#audiobooks).
@@ -159,7 +151,7 @@ In `nano`, set these lines. Remove the `#` from the start of the Pi-hole lines.
 BN_TOKEN=<the long random string from openssl>
 VAPID_SUBJECT=mailto:<your email>
 TZ=America/New_York                       # your time zone
-BN_AUDIOBOOKS=/home/<your-username>/audiobooks      # or /mnt/audiobooks for a USB drive
+BN_AUDIOBOOKS=/home/<your-username>/audiobooks      # USB stick: use the three lines from step 13.4 instead
 
 COMPOSE_PROFILES=pihole
 FTLCONF_webserver_api_password=<a password for the Pi-hole admin page>
@@ -269,6 +261,137 @@ Now and then, copy the files in `~/BetterNotes/backups/` off the Pi.
 
 **Restart everything:** `cd ~/BetterNotes && docker compose restart`. Both services also start by themselves after a reboot.
 
+## 13. Audiobooks on a USB stick
+
+Use a USB flash stick (any size; 32 GB holds a few hundred books) for your audiobooks and manage them
+from your laptop: pull the stick out, copy books onto it, plug it back into the Pi. The Pi only **reads**
+the stick. Your notes, workouts, listening positions and backups stay on the SD card.
+
+> **Only audiobooks go on the stick.** Don't move BetterNotes' data (`betternotes-data`) or backups onto it:
+> a stick that gets pulled out regularly, formatted for a laptop (exFAT/FAT32), can't keep Linux file
+> permissions and is easily damaged if it's removed while being written to.
+
+Good to know first:
+- A flash stick runs fine on the Pi's own power. If the Pi ever shows a lightning-bolt or "under-voltage"
+  warning, run `vcgencmd get_throttled`: `throttled=0x0` is good; anything else means use the official 2.5 A supply.
+- **FAT32 or exFAT both work.** Many sticks come as FAT32, which **can't hold a file bigger than 4 GB**
+  (some long `.m4b` books are). If a book won't copy, reformat the stick as **exFAT** on your laptop.
+  **Formatting erases everything on the stick.** Windows: File Explorer → right-click the stick → **Format** →
+  File system **exFAT**. Mac: **Disk Utility** → select the stick → **Erase** → Format **ExFAT**, Scheme **Master Boot Record**.
+- Don't format it for Linux (ext4): your laptop couldn't write to it any more.
+
+### 13.1 Put books on the stick (on your laptop)
+
+Use the same layout as the audiobooks folder, starting at the top of the stick:
+
+```
+USB stick/
+  Andy Weir/
+    Project Hail Mary/     01.mp3, 02.mp3 … (and cover.jpg if you have one)
+  Frank Herbert - Dune.m4b
+```
+
+Then **eject** it before pulling it out (Windows: **Eject** in File Explorer; Mac: the ⏏ button in Finder).
+
+### 13.2 Find the stick on the Pi
+
+Plug it into the Pi and run:
+
+```bash
+lsblk -f
+```
+
+You should see something like this (the SD card is `mmcblk0`; the stick is usually `sda`):
+
+```
+NAME        FSTYPE FSVER LABEL UUID                                 FSAVAIL FSUSE% MOUNTPOINTS
+sda
+└─sda1      exfat  1.0   BOOKS 6A1B-2C3D
+mmcblk0
+├─mmcblk0p1 vfat   FAT32 bootfs ...
+└─mmcblk0p2 ext4   1.0   rootfs ...
+```
+
+Write down the **UUID** of the stick's partition (`sda1`), e.g. `6A1B-2C3D`. `FSTYPE` will be `exfat` or `vfat` (FAT32).
+If the stick doesn't appear, unplug it, plug it back in and run `dmesg | tail` to see what the Pi says.
+
+### 13.3 Have the Pi mount it by itself (read-only)
+
+Copy these one at a time. In the third command, **replace `6A1B-2C3D` with your UUID**:
+
+```bash
+sudo apt install -y exfatprogs              # exFAT tools (the exFAT driver itself is built into the OS)
+sudo mkdir -p /mnt/usb/stick
+echo 'UUID=6A1B-2C3D /mnt/usb/stick auto ro,nofail,nosuid,nodev,noexec,uid=1000,gid=1000,umask=022,x-systemd.automount,x-systemd.idle-timeout=5min,x-systemd.device-timeout=5s 0 0' | sudo tee -a /etc/fstab
+sudo findmnt --verify                       # with the stick plugged in: "0 parse errors, 0 errors"
+sudo systemctl daemon-reload
+sudo systemctl start mnt-usb-stick.automount
+ls /mnt/usb/stick                           # your books should be listed
+findmnt /mnt/usb/stick                      # an "autofs" line, then an exfat (or vfat) line with "ro"
+```
+
+What the options do:
+- `ro`: read-only. The Pi never writes to the stick, so pulling it out can't damage it.
+- `nofail`, `x-systemd.device-timeout=5s`: the Pi still starts normally when the stick isn't plugged in.
+- `x-systemd.automount`: the stick is mounted **when something looks at it**, so it comes back by itself
+  after you plug it in again. `x-systemd.idle-timeout=5min` unmounts it again after 5 idle minutes.
+- `uid=1000,gid=1000,umask=022`: every file is readable by BetterNotes, which runs as user 1000 in its container.
+
+If you made a mistake in `/etc/fstab`, fix it with `sudo nano /etc/fstab` (the line is at the bottom), then
+run `sudo systemctl daemon-reload` and `sudo systemctl restart mnt-usb-stick.automount`.
+
+> **Upgrading from the older guide** (stick mounted at `/mnt/audiobooks`)? Run `sudo umount /mnt/audiobooks`,
+> delete that line with `sudo nano /etc/fstab`, then do this step and the next. Until you do, the old setup keeps
+> working as before, but BetterNotes only notices a swapped stick after `docker compose restart betternotes`.
+
+### 13.4 Point BetterNotes at the stick
+
+```bash
+cd ~/BetterNotes
+nano .env
+```
+
+Set (or add) these three lines and save (**Ctrl+O**, **Enter**, **Ctrl+X**):
+
+```ini
+BN_AUDIOBOOKS=/mnt/usb
+BN_AUDIOBOOKS_SUBDIR=stick
+BN_AUDIOBOOKS_PROPAGATION=rslave
+```
+
+Then:
+
+```bash
+docker compose up -d
+docker compose logs betternotes | grep -i audiobooks
+```
+
+You should see `Audiobooks folder: /audiobooks/stick` and `Audiobooks: 12 found in /audiobooks/stick`.
+
+Why three lines? BetterNotes is given the folder **above** the stick (`/mnt/usb`), and `rslave` tells Docker to
+pass on anything that gets mounted inside it. That way the container sees the stick leave and come back.
+If it were given the stick's own folder, it would keep showing the old (or an empty) stick until restarted.
+If your books are in a folder on the stick, e.g. `Audiobooks`, use `BN_AUDIOBOOKS_SUBDIR=stick/Audiobooks`.
+
+### 13.5 Swapping books
+
+1. Pause any book that's playing.
+2. Pull the stick out. While it's out, **Books** shows no books from the Pi (books saved on the device itself stay),
+   and opening Books can take about 5 seconds while the Pi checks for the stick. Your listening positions are kept.
+3. Add or remove books on your laptop, then eject the stick properly.
+4. Plug it back into the Pi, open **Books** and press **Refresh**. Your books are back, with your place in each.
+
+If you'd like to unmount it first: `sudo umount /mnt/usb/stick` (if it says "target is busy", pause playback and
+try again). Because it's read-only, pulling it without this is safe too.
+
+**Don't rename or move a book's folder (or a single `.m4b` file) once you've started listening.** BetterNotes
+recognises a book by its folder path or file name on the stick. A renamed book shows up as a new, unstarted book
+and you lose your place. Adding and removing other books is fine.
+
+Laptop leftovers are ignored: Mac's `._…` and `.DS_Store` files (anything starting with a dot) and Windows'
+`System Volume Information` folder. If a "book" called `$RECYCLE.BIN` ever appears, empty the Recycle Bin on Windows
+while the stick is plugged in (or delete that folder from the stick).
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -280,6 +403,10 @@ Now and then, copy the files in `~/BetterNotes/backups/` off the Pi.
 | Ads still appear | Check that the router's second DNS box is empty, turn off "Secure DNS" / DNS-over-HTTPS in the browser, and turn off iCloud Private Relay. Some ads (YouTube, for example) can't be blocked by DNS. |
 | Internet stops working for everyone | Pi-hole is down. Quick fix: set the router's DNS back to automatic. Then `docker compose logs pihole` on the Pi. |
 | No books in **Books** | Check `BN_AUDIOBOOKS` in `.env`, run `ls` on that folder, press **Refresh**, and look at `docker compose logs betternotes`. |
+| Books are empty after plugging the stick back in | Press **Refresh** in Books. Still empty? On the Pi run `ls /mnt/usb/stick` (it mounts the stick), then **Refresh** again. Check `findmnt /mnt/usb/stick` and `docker compose logs betternotes \| tail`. |
+| `docker compose up` says `is not a shared or slave mount` | Remove the `BN_AUDIOBOOKS_PROPAGATION` line from `.env` and run `docker compose up -d`. Books still work, but after swapping the stick run `docker compose restart betternotes`. |
+| A big `.m4b` won't copy onto the stick | The stick is FAT32 (4 GB file limit). Reformat it as exFAT on your laptop (section 13). |
+| Lightning bolt / under-voltage warning | `vcgencmd get_throttled` should say `throttled=0x0`. Use the official 2.5 A supply; a hard drive (not a flash stick) may need a powered USB hub. |
 | BetterNotes says **Needs server password** | Paste `BN_TOKEN` from `.env` into **Settings → Sync → Server password**. |
 | `pi.local` doesn't work | Use `PI_IP` instead. Some Windows and Android devices don't support `.local` names. |
 | Everything is slow | `docker stats` shows what's using memory. Make sure you installed the **Lite** OS. |
