@@ -12,6 +12,8 @@ let wakeLock = null;
 const s = {
   kind: null, // 'countdown' | 'intervals' | 'stopwatch' | null
   label: '',
+  note: '', // optional second line, e.g. the next set during a rest ("Set 2 · 95 × 8")
+  rest: false, // a rest between sets (alerts say "Rest over")
   phases: [], // [{ label, secs, kind: 'prep'|'work'|'rest', round, rounds }]
   idx: 0,
   phaseEnd: 0, // ms timestamp while running
@@ -102,8 +104,8 @@ function syncPush() {
     const last = i === s.phases.length - 1;
     jobs.push({
       delay: Math.max(0, end - now),
-      title: last ? (s.kind === 'countdown' ? `⏱ ${s.label} done` : '🏁 Intervals complete') : `⏱ ${phaseTitle(i + 1)}`,
-      body: last ? (s.kind === 'countdown' ? 'Time for your next set.' : 'Nice work!') : `${s.phases[i + 1].secs}s`,
+      title: last ? (s.rest ? 'Rest over' : s.kind === 'countdown' ? `${s.label} done` : 'Intervals complete') : phaseTitle(i + 1),
+      body: last ? (s.rest ? `Next: ${s.label}${s.note ? `, ${s.note}` : ''}` : s.kind === 'countdown' ? 'Time for your next set.' : 'Nice work!') : `${s.phases[i + 1].secs}s`,
     });
   }
   schedulePush(jobs.slice(0, 60));
@@ -122,7 +124,7 @@ function onPhaseEnd(final) {
   if (final) {
     beep(1046, 220); beep(1318, 220, 0.25); beep(1568, 400, 0.5);
     navigator.vibrate?.([300, 120, 300, 120, 500]);
-    localNotify(s.kind === 'countdown' ? `${s.label} done` : 'Intervals complete', 'Time for your next set.');
+    localNotify(s.rest ? 'Rest over' : s.kind === 'countdown' ? `${s.label} done` : 'Intervals complete', s.rest ? `Next: ${s.label}${s.note ? `, ${s.note}` : ''}` : 'Time for your next set.');
   } else {
     const next = s.phases[s.idx];
     beep(next.kind === 'work' ? 1318 : 660, 350);
@@ -162,9 +164,9 @@ function tick() {
   emit();
 }
 
-function begin(kind, label, phases) {
+function begin(kind, label, phases, { note = '', rest = false } = {}) {
   unlockAudio();
-  Object.assign(s, { kind, label, phases, idx: 0, running: true, finishedAt: 0, lastBeep: '', remaining: 0 });
+  Object.assign(s, { kind, label, note, rest, phases, idx: 0, running: true, finishedAt: 0, lastBeep: '', remaining: 0 });
   s.phaseEnd = Date.now() + phases[0].secs * 1000;
   save();
   startLoop();
@@ -198,8 +200,9 @@ export const timer = {
 
   active: () => !!s.kind && (s.running || s.remaining > 0 || s.kind === 'stopwatch'),
 
-  countdown(secs, label = 'Rest') {
-    begin('countdown', label, [{ label, secs, kind: 'rest' }]);
+  /** opts: { note: second line such as the next set, rest: true for a rest between sets } */
+  countdown(secs, label = 'Rest', opts = {}) {
+    begin('countdown', label, [{ label, secs, kind: 'rest' }], opts);
   },
 
   intervals({ work, rest = 0, rounds = 8, prep = 10, label = 'Intervals' }) {
@@ -214,7 +217,7 @@ export const timer = {
 
   stopwatch() {
     unlockAudio();
-    Object.assign(s, { kind: 'stopwatch', label: 'Stopwatch', phases: [], idx: 0, running: true, swStart: Date.now(), swElapsed: 0, finishedAt: 0 });
+    Object.assign(s, { kind: 'stopwatch', label: 'Stopwatch', note: '', rest: false, phases: [], idx: 0, running: true, swStart: Date.now(), swElapsed: 0, finishedAt: 0 });
     save();
     startLoop();
     setWake(true);
@@ -281,10 +284,31 @@ export const timer = {
   },
 
   stop() {
-    Object.assign(s, { kind: null, label: '', phases: [], idx: 0, running: false, remaining: 0, finishedAt: 0, swElapsed: 0 });
+    Object.assign(s, { kind: null, label: '', note: '', rest: false, phases: [], idx: 0, running: false, remaining: 0, finishedAt: 0, swElapsed: 0 });
     stopLoop();
     setWake(false);
     cancelPush();
+    save();
+    emit();
+  },
+
+  /** A copy of the running timer, to hand back to restore() (Undo after Stop). null when idle. */
+  snapshot() {
+    if (!s.kind) return null;
+    return { ...JSON.parse(JSON.stringify(s)), left: timer.display() };
+  },
+
+  /** Put a snapshot back with the time it had left (or had counted, for the stopwatch). */
+  restore(snap) {
+    if (!snap?.kind) return;
+    const { left, ...rest } = snap;
+    stopLoop();
+    Object.assign(s, rest, { finishedAt: 0, lastBeep: '' });
+    if (s.kind === 'stopwatch') { s.swElapsed = left; s.swStart = Date.now(); }
+    else if (s.running) { s.phaseEnd = Date.now() + Math.max(1000, left); s.remaining = 0; }
+    else s.remaining = Math.max(1000, left);
+    if (s.running) { startLoop(); setWake(true); }
+    syncPush();
     save();
     emit();
   },
