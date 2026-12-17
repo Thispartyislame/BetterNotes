@@ -20,6 +20,9 @@ const AUDIO_MIME = {
   '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.m4b': 'audio/mp4', '.mp4': 'audio/mp4', '.aac': 'audio/aac',
   '.ogg': 'audio/ogg', '.oga': 'audio/ogg', '.opus': 'audio/ogg', '.flac': 'audio/flac', '.wav': 'audio/wav', '.webm': 'audio/webm',
 };
+// Folders and files that Windows/macOS/fsck leave on removable drives (exFAT/FAT USB sticks).
+// Dotfiles (.Trashes, .Spotlight-V100, ._AppleDouble) are skipped separately.
+const SYSTEM_RE = /^(\$recycle\.bin|system volume information|lost\+found|recycler|found\.\d{3}|thumbs\.db|desktop\.ini)$/i;
 const IMAGE_MIME = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' };
 
 export function createLibrary({ dir, cacheFile, log }) {
@@ -55,7 +58,7 @@ export function createLibrary({ dir, cacheFile, log }) {
 
   async function listDir(abs) {
     try {
-      return (await fs.readdir(abs, { withFileTypes: true })).filter((e) => !e.name.startsWith('.')).sort((a, b) => natural(a.name, b.name));
+      return (await fs.readdir(abs, { withFileTypes: true })).filter((e) => !e.name.startsWith('.') && !SYSTEM_RE.test(e.name)).sort((a, b) => natural(a.name, b.name));
     } catch {
       return [];
     }
@@ -164,6 +167,15 @@ export function createLibrary({ dir, cacheFile, log }) {
     for (const b of out) {
       next.set(b.id, b);
       for (const t of b.tracks) used.add(t.abs);
+    }
+    // 0 books usually means the USB stick is out (empty mount point) or unreadable, not that the
+    // owner deleted everything. Keep the tag cache as it is so plugging the stick back in doesn't
+    // re-read every file's tags on the Pi. A real single-book removal still prunes below.
+    if (!out.length) {
+      books = next;
+      scannedAt = Date.now();
+      log(`Audiobooks: none found in ${root}; keeping the tag cache (drive out or empty?)`);
+      return;
     }
     // Drop cache entries for files that no longer exist (or changed). Keys are "abs|size|mtime";
     // split from the right because a path may itself contain "|".
