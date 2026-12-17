@@ -28,5 +28,34 @@ services:
         max-size: "5m"
         max-file: "3"
 
+  # Pi-hole: network-wide ad blocking (DNS). Optional: it only starts when .env has
+  # COMPOSE_PROFILES=pihole. Setup guide: docs/PI-3B-SETUP.md
+  pihole:
+    image: pihole/pihole:latest
+    container_name: pihole
+    profiles: [pihole]
+    restart: unless-stopped
+    ports:
+      - "53:53/tcp"
+      - "53:53/udp"
+      - "${PIHOLE_WEB_PORT:-80}:80/tcp"      # admin page: http://<pi-address>/admin
+    environment:
+      - TZ=${TZ:-America/New_York}
+      # Admin password, passed through from .env. If it's not set there, Pi-hole makes a
+      # random one and prints it in `docker logs pihole`.
+      - FTLCONF_webserver_api_password
+      - FTLCONF_dns_upstreams=${PIHOLE_UPSTREAMS:-1.1.1.1;1.0.0.1}
+      - FTLCONF_dns_listeningMode=all      # needed in Docker's default (bridge) networking
+    volumes:
+      - pihole-data:/etc/pihole
+    cap_add:
+      - SYS_NICE
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
 volumes:
   betternotes-data:
+  pihole-data:

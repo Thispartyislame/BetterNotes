@@ -11,6 +11,7 @@ in your browser and syncs through **your own Raspberry Pi**. There's no subscrip
 - 📱 Works offline and installs to your phone's Home Screen
 
 👉 **Setting up the Pi: see [docs/HOME-SERVER.md](docs/HOME-SERVER.md).**
+👉 **Raspberry Pi 3B with Pi-hole ad blocking, step by step: [docs/PI-3B-SETUP.md](docs/PI-3B-SETUP.md).**
 
 ## Features
 

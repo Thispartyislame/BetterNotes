@@ -24,7 +24,8 @@ reach it. If the Pi is off, everything still works, and changes sync later.
 ## Phase 1: Set up the Pi
 
 **Hardware**
-- Raspberry Pi 4 or 5 (2 GB RAM is plenty; a Pi 3B+ works too)
+- Raspberry Pi 4 or 5 (2 GB RAM is plenty; a Pi 3B/3B+ works too: see [PI-3B-SETUP.md](PI-3B-SETUP.md),
+  which also adds Pi-hole ad blocking)
 - A good power supply, ideally wired Ethernet
 - Storage: a 32 GB+ microSD card works. A USB SSD is faster and survives much longer.
 
