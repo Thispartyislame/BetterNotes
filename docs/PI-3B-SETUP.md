@@ -147,7 +147,7 @@ cd ~
 git clone -b claude/loving-pascal-lmy76v https://github.com/thispartyislame/BetterNotes.git
 cd BetterNotes
 cp .env.example .env
-openssl rand -hex 24          # copy this: it's your BetterNotes access token
+openssl rand -hex 24          # copy this: it's your BetterNotes server password (BN_TOKEN)
 nano .env
 ```
 
@@ -191,8 +191,9 @@ The BetterNotes log should include a line like `Audiobooks: 12 found in /audiobo
 
 On any device at home:
 
-- **BetterNotes:** `http://pi.local:8080` (or `http://PI_IP:8080`). Open **⚙ Settings** and paste your `BN_TOKEN`.
-  The sidebar should say **● Synced**, and **🎧 Books** should list your audiobooks.
+- **BetterNotes:** `http://pi.local:8080` (or `http://PI_IP:8080`). Open **Settings → Sync** and paste your `BN_TOKEN`
+  into **Server password**. The sidebar should say **Synced** with a cloud icon (on a phone, check the sync chip in the
+  top bar), and **Books** should list your audiobooks.
 - **Pi-hole admin page:** `http://PI_IP/admin`. Log in with the password from `.env`.
 - **Check that Pi-hole blocks.** On your computer:
   ```bash
@@ -278,7 +279,7 @@ Now and then, copy the files in `~/BetterNotes/backups/` off the Pi.
 | Can't log in to Pi-hole | `docker exec -it pihole pihole setpassword` |
 | Ads still appear | Check that the router's second DNS box is empty, turn off "Secure DNS" / DNS-over-HTTPS in the browser, and turn off iCloud Private Relay. Some ads (YouTube, for example) can't be blocked by DNS. |
 | Internet stops working for everyone | Pi-hole is down. Quick fix: set the router's DNS back to automatic. Then `docker compose logs pihole` on the Pi. |
-| No books in 🎧 Books | Check `BN_AUDIOBOOKS` in `.env`, run `ls` on that folder, press ↻ Rescan, and look at `docker compose logs betternotes`. |
-| BetterNotes says **● Needs access token** | Paste `BN_TOKEN` from `.env` into ⚙ Settings. |
+| No books in **Books** | Check `BN_AUDIOBOOKS` in `.env`, run `ls` on that folder, press **Refresh**, and look at `docker compose logs betternotes`. |
+| BetterNotes says **Needs server password** | Paste `BN_TOKEN` from `.env` into **Settings → Sync → Server password**. |
 | `pi.local` doesn't work | Use `PI_IP` instead. Some Windows and Android devices don't support `.local` names. |
 | Everything is slow | `docker stats` shows what's using memory. Make sure you installed the **Lite** OS. |

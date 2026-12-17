@@ -28,6 +28,8 @@ export function createLibrary({ dir, cacheFile, log }) {
   let scannedAt = 0;
   let scanning = null;
   let metaCache = {};
+  let cacheDirty = false;
+  let lastForced = 0;
 
   const idFor = (rel) => crypto.createHash('sha1').update(rel).digest('hex').slice(0, 16);
 
@@ -44,6 +46,7 @@ export function createLibrary({ dir, cacheFile, log }) {
       const m = await readAudioMeta(read, stat.size);
       const meta = { title: m.title, album: m.album, artist: m.albumArtist || m.artist || m.composer, duration: m.duration, chapters: m.chapters, hasCover: !!m.cover };
       metaCache[key] = meta;
+      cacheDirty = true;
       return meta;
     } finally {
       await fh.close();
@@ -90,10 +93,11 @@ export function createLibrary({ dir, cacheFile, log }) {
       coverFile = (entries.find((e) => COVER_RE.test(e.name)) || entries[0])?.name;
       if (coverFile) coverFile = path.join(bookDir, coverFile);
     } else {
-      // Single file: look for "<same name>.jpg" next to it.
+      // Single file: look for "<same name>.jpg" next to it. lstat, so a symlink can't point the
+      // cover outside the audiobooks folder (the folder scan skips symlinks the same way).
       const base = files[0].replace(AUDIO_EXT, '');
       for (const ext of ['.jpg', '.jpeg', '.png', '.webp']) {
-        try { await fs.access(base + ext); coverFile = base + ext; break; } catch { /* none */ }
+        try { if ((await fs.lstat(base + ext)).isFile()) { coverFile = base + ext; break; } } catch { /* none */ }
       }
     }
     const coverSource = coverFile ? { file: coverFile } : first.hasCover ? { embedded: tracks[0].abs } : null;
@@ -103,7 +107,7 @@ export function createLibrary({ dir, cacheFile, log }) {
       title: title || 'Untitled',
       author: author || '',
       path: rel,
-      addedAt: Math.min(...tracks.map((t) => t.mtime)),
+      addedAt: Math.round(Math.min(...tracks.map((t) => t.mtime))),
       size: tracks.reduce((s, t) => s + t.size, 0),
       cover: !!coverSource,
       coverSource,
@@ -119,15 +123,19 @@ export function createLibrary({ dir, cacheFile, log }) {
     const isRoot = abs === root;
 
     const singles = isRoot || (audio.length > 1 && audio.every((f) => /\.m4b$/i.test(f)));
+    // One unreadable book (file removed mid-scan, permissions) must not fail the whole scan.
+    const add = async (files, bookDir, name) => {
+      try { out.push(await makeBook(files, bookDir, name)); } catch (err) { log('Skipping audiobook', path.relative(root, bookDir || files[0]), err.code || err.message); }
+    };
     if (singles) {
-      for (const f of audio) out.push(await makeBook([f], null, path.basename(f)));
+      for (const f of audio) await add([f], null, path.basename(f));
     } else if (audio.length || discs.length) {
       const files = [...audio];
       for (const d of discs) {
         const inner = (await listDir(path.join(abs, d.name))).filter((e) => e.isFile() && AUDIO_EXT.test(e.name));
         files.push(...inner.map((e) => path.join(abs, d.name, e.name)));
       }
-      if (files.length) out.push(await makeBook(files, abs, path.basename(abs)));
+      if (files.length) await add(files, abs, path.basename(abs));
     }
     if (depth < 4) {
       for (const d of dirs) {
@@ -157,12 +165,20 @@ export function createLibrary({ dir, cacheFile, log }) {
       next.set(b.id, b);
       for (const t of b.tracks) used.add(t.abs);
     }
-    // Drop cache entries for files that no longer exist.
-    for (const k of Object.keys(metaCache)) if (!used.has(k.split('|')[0])) delete metaCache[k];
-    try {
-      await fs.writeFile(`${cacheFile}.tmp`, JSON.stringify(metaCache));
-      await fs.rename(`${cacheFile}.tmp`, cacheFile);
-    } catch (err) { log('Could not write book cache', err.message); }
+    // Drop cache entries for files that no longer exist (or changed). Keys are "abs|size|mtime";
+    // split from the right because a path may itself contain "|".
+    for (const k of Object.keys(metaCache)) {
+      const abs = k.slice(0, k.lastIndexOf('|', k.lastIndexOf('|') - 1));
+      if (!used.has(abs)) { delete metaCache[k]; cacheDirty = true; }
+    }
+    // Only rewrite when something changed: this runs every minute while the library is open (SD card wear).
+    if (cacheDirty) {
+      try {
+        await fs.writeFile(`${cacheFile}.tmp`, JSON.stringify(metaCache));
+        await fs.rename(`${cacheFile}.tmp`, cacheFile);
+        cacheDirty = false;
+      } catch (err) { log('Could not write book cache', err.message); }
+    }
     books = next;
     scannedAt = Date.now();
     log(`Audiobooks: ${books.size} found in ${root} (${Date.now() - t0} ms)`);
@@ -182,12 +198,19 @@ export function createLibrary({ dir, cacheFile, log }) {
 
   async function list(force) {
     await ensure(force);
-    return { dir: root, books: [...books.values()].map(publicBook) };
+    // No folder path: it would reveal the server's filesystem layout (and inside Docker it's the
+    // container path, not the folder on the Pi anyway).
+    return { books: [...books.values()].map(publicBook) };
   }
 
   async function find(id) {
     await ensure(false);
-    if (!books.has(id)) await ensure(true);
+    // Unknown id: rescan in case the book was just added, but at most every 10 s, so requests
+    // for made-up ids can't keep the Pi busy rescanning the whole library.
+    if (!books.has(id) && Date.now() - lastForced > 10_000) {
+      lastForced = Date.now();
+      await ensure(true);
+    }
     return books.get(id);
   }
 
@@ -198,12 +221,17 @@ export function createLibrary({ dir, cacheFile, log }) {
     const headers = { 'cache-control': 'private, max-age=86400', etag };
     if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); return res.end(); }
     if (b.coverSource.file) {
-      const data = await fs.readFile(b.coverSource.file);
-      res.writeHead(200, { ...headers, 'content-type': IMAGE_MIME[path.extname(b.coverSource.file).toLowerCase()] || 'image/jpeg', 'content-length': data.length });
-      return res.end(data);
+      // Streamed, not read into memory: a "cover.jpg" can be any size.
+      let st;
+      try { st = await fs.lstat(b.coverSource.file); } catch { st = null; }
+      if (!st?.isFile()) return send(res, 404, 'No cover');
+      res.writeHead(200, { ...headers, 'content-type': IMAGE_MIME[path.extname(b.coverSource.file).toLowerCase()] || 'image/jpeg', 'content-length': st.size });
+      if (req.method === 'HEAD') return res.end();
+      return sendFile(createReadStream(b.coverSource.file), res);
     }
     const abs = b.coverSource.embedded;
-    const stat = await fs.stat(abs);
+    let stat;
+    try { stat = await fs.stat(abs); } catch { return send(res, 404, 'No cover'); }
     const fh = await fs.open(abs, 'r');
     try {
       const read = async (o, n) => {
@@ -233,10 +261,13 @@ export function createLibrary({ dir, cacheFile, log }) {
     const t = b?.tracks[n];
     if (!t) return send(res, 404, 'Not found');
     let stat;
-    try { stat = await fs.stat(t.abs); } catch { return send(res, 404, 'Not found'); }
+    try { stat = await fs.lstat(t.abs); } catch { return send(res, 404, 'Not found'); }
+    if (!stat.isFile()) return send(res, 404, 'Not found'); // replaced by a symlink/dir since the scan
     const type = AUDIO_MIME[path.extname(t.abs).toLowerCase()] || 'application/octet-stream';
     const base = { 'content-type': type, 'accept-ranges': 'bytes', 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff' };
     const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    // "bytes=5-2" is not a valid range: ignore it and send the whole file (RFC 9110 14.2).
+    if (range && range[1] && range[2] && Number(range[1]) > Number(range[2])) range[1] = range[2] = '';
     if (range && (range[1] || range[2])) {
       let start = range[1] ? Number(range[1]) : stat.size - Number(range[2]);
       let end = range[1] && range[2] ? Number(range[2]) : stat.size - 1;

@@ -4,6 +4,7 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import { createReadStream, existsSync } from 'node:fs';
+import { pipeline } from 'node:stream';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -67,20 +68,23 @@ let queue = Promise.resolve();
 const exclusive = (fn) => (queue = queue.then(fn, fn));
 
 async function applyChange(c) {
-  if (!STORES.has(c.store) || !ID_RE.test(String(c.id))) return;
+  if (!c || typeof c !== 'object' || !STORES.has(c.store) || !ID_RE.test(String(c.id))) return;
   const key = `${c.store}:${c.id}`;
   const cur = index.items[key];
   const updatedAt = Number(c.updatedAt) || 0;
+  // Infinity would win every future conflict (and turns into null in index.json).
+  if (!Number.isFinite(updatedAt)) return;
   const deleted = !!c.deleted;
   if (cur) {
-    if (cur.updatedAt > updatedAt) return; // stale; the client will receive the newer version
+    if (cur.updatedAt > updatedAt) return key; // stale; sync() sends the newer version back
+    if (cur.updatedAt === updatedAt && cur.deleted && deleted) return; // same tombstone again
     if (cur.updatedAt === updatedAt && cur.deleted === deleted && !deleted) {
       // Same timestamp: only write if content actually differs.
       try {
         const existing = await fs.readFile(recordPath(c.store, c.id), 'utf8');
         if (existing === JSON.stringify(c.record)) return;
       } catch { /* missing file: rewrite */ }
-    } else if (cur.updatedAt === updatedAt && cur.deleted && !deleted) return; // tie: deletion wins
+    } else if (cur.updatedAt === updatedAt && cur.deleted && !deleted) return key; // tie: deletion wins, echo it
   }
   if (deleted) {
     await fs.rm(recordPath(c.store, c.id), { force: true });
@@ -92,15 +96,20 @@ async function applyChange(c) {
 }
 
 async function sync(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw Object.assign(new Error('Invalid sync request'), { status: 400 });
   return exclusive(async () => {
     const changes = Array.isArray(body.changes) ? body.changes : [];
-    for (const c of changes) await applyChange(c);
+    const stale = new Set(); // rejected as older: echo ours back even if the cursor is past it
+    for (const c of changes) {
+      const key = await applyChange(c);
+      if (key) stale.add(key);
+    }
     if (changes.length) await writeJSON(indexFile, index);
     let cursor = Number(body.cursor) || 0;
     if (cursor > index.seq) cursor = 0; // server data was reset
     const out = [];
-    for (const it of Object.values(index.items)) {
-      if (it.rev <= cursor) continue;
+    for (const [key, it] of Object.entries(index.items)) {
+      if (it.rev <= cursor && !stale.has(key)) continue;
       if (it.deleted) out.push({ store: it.store, id: it.id, deleted: true, updatedAt: it.updatedAt });
       else {
         try {
@@ -116,6 +125,8 @@ async function sync(body) {
 /* ---------------- push ---------------- */
 
 const jobs = new Map(); // subId -> [timeouts]
+// Only real subscriptions count: a plain `subs[id]` lookup would also match "__proto__" etc.
+const hasSub = (subId) => typeof subId === 'string' && Object.hasOwn(pushState.subs, subId);
 
 function cancelJobs(subId) {
   (jobs.get(subId) || []).forEach(clearTimeout);
@@ -123,8 +134,8 @@ function cancelJobs(subId) {
 }
 
 async function sendPush(subId, payload) {
+  if (!hasSub(subId)) return;
   const sub = pushState.subs[subId];
-  if (!sub) return;
   try {
     await webpush.sendNotification(sub.subscription, JSON.stringify(payload), { TTL: 120, urgency: 'high', topic: 'bn-timer' });
   } catch (err) {
@@ -141,7 +152,7 @@ function schedule(subId, list) {
   cancelJobs(subId);
   const timers = list
     .slice(0, 100)
-    .filter((j) => Number.isFinite(+j.delay) && +j.delay >= 0 && +j.delay < 6 * 3600 * 1000)
+    .filter((j) => j && typeof j === 'object' && Number.isFinite(+j.delay) && +j.delay >= 0 && +j.delay < 6 * 3600 * 1000)
     .map((j) => setTimeout(() => sendPush(subId, { title: String(j.title || 'Timer').slice(0, 120), body: String(j.body || '').slice(0, 240), tag: 'bn-timer', url: './#timer' }), +j.delay));
   jobs.set(subId, timers);
 }
@@ -162,14 +173,19 @@ function send(res, status, body, headers = {}) {
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
+    const tooLarge = () => Object.assign(new Error('Request too large'), { status: 413 });
+    if (Number(req.headers['content-length']) > MAX_BODY) { req.resume(); return reject(tooLarge()); }
     let size = 0;
-    const chunks = [];
+    let chunks = [];
     req.on('data', (c) => {
+      if (!chunks) return;
       size += c.length;
-      if (size > MAX_BODY) { reject(Object.assign(new Error('Request too large'), { status: 413 })); req.destroy(); }
+      // Stop buffering but don't destroy the socket, or the 413 never reaches the client.
+      if (size > MAX_BODY) { chunks = null; reject(tooLarge()); }
       else chunks.push(c);
     });
     req.on('end', () => {
+      if (!chunks) return;
       try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch { reject(Object.assign(new Error('Invalid JSON'), { status: 400 })); }
     });
     req.on('error', reject);
@@ -179,19 +195,24 @@ function readBody(req) {
 function authorized(req, query) {
   if (!TOKEN) return true;
   // Audio and image elements can't send headers, so book files also accept ?t=<token>.
-  const got = Buffer.from((req.headers.authorization || '').replace(/^Bearer\s+/i, '') || query?.get('t') || '');
-  const want = Buffer.from(TOKEN);
-  return got.length === want.length && crypto.timingSafeEqual(got, want);
+  const got = (req.headers.authorization || '').replace(/^Bearer\s+/i, '') || query?.get('t') || '';
+  // Hash both sides so the comparison is constant-time and doesn't leak the token length.
+  const h = (s) => crypto.createHash('sha256').update(s).digest();
+  return crypto.timingSafeEqual(h(got), h(TOKEN));
 }
 
-async function serveStatic(req, res, pathname) {
-  let rel = decodeURIComponent(pathname);
+async function serveStatic(req, res, pathname, decoded = false) {
+  let rel = pathname;
+  if (!decoded) {
+    try { rel = decodeURIComponent(pathname); } catch { return send(res, 400, 'Bad request'); }
+  }
+  if (rel.includes('\0')) return send(res, 400, 'Bad request');
   if (rel.endsWith('/')) rel += 'index.html';
   const file = path.join(PUBLIC_DIR, path.normalize(rel).replace(/^(\.\.[/\\])+/, ''));
   if (!file.startsWith(PUBLIC_DIR + path.sep)) return send(res, 403, 'Forbidden');
   let stat;
   try { stat = await fs.stat(file); } catch { return send(res, 404, 'Not found'); }
-  if (stat.isDirectory()) return serveStatic(req, res, `${rel}/`);
+  if (stat.isDirectory()) return serveStatic(req, res, `${rel}/`, true);
   const etag = `"${stat.size.toString(36)}-${stat.mtimeMs.toString(36)}"`;
   const headers = {
     'content-type': MIME[path.extname(file)] || 'application/octet-stream',
@@ -202,7 +223,10 @@ async function serveStatic(req, res, pathname) {
   if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); return res.end(); }
   res.writeHead(200, { ...headers, 'content-length': stat.size });
   if (req.method === 'HEAD') return res.end();
-  createReadStream(file).pipe(res);
+  // pipeline() closes the file if the client goes away and turns read errors into a closed response.
+  pipeline(createReadStream(file), res, (err) => {
+    if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') log('Static stream error', err.message);
+  });
 }
 
 async function handle(req, res) {
@@ -224,12 +248,16 @@ async function handle(req, res) {
   if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
 
   const body = await readBody(req);
+  if (!body || typeof body !== 'object') return send(res, 400, { error: 'expected a JSON object' });
   switch (route) {
     case '/sync':
       return send(res, 200, await sync(body));
     case '/push/subscribe': {
-      const sub = body.subscription;
-      if (!sub?.endpoint || !sub?.keys?.p256dh || !sub?.keys?.auth) return send(res, 400, { error: 'bad subscription' });
+      const s = body.subscription;
+      const str = (v) => typeof v === 'string' && v.length > 0 && v.length <= 2048;
+      // Push services are always https; refusing anything else stops the server being used to POST to LAN hosts.
+      if (!str(s?.endpoint) || !/^https:\/\//i.test(s.endpoint) || !str(s?.keys?.p256dh) || !str(s?.keys?.auth)) return send(res, 400, { error: 'bad subscription' });
+      const sub = { endpoint: s.endpoint, expirationTime: Number.isFinite(s.expirationTime) ? s.expirationTime : null, keys: { p256dh: s.keys.p256dh, auth: s.keys.auth } };
       const id = crypto.createHash('sha256').update(sub.endpoint).digest('hex').slice(0, 32);
       pushState.subs[id] = { subscription: sub, label: String(body.label || '').slice(0, 120), createdAt: Date.now() };
       await exclusive(() => writeJSON(pushFile, pushState));
@@ -237,11 +265,13 @@ async function handle(req, res) {
     }
     case '/push/unsubscribe':
       cancelJobs(body.subId);
-      delete pushState.subs[body.subId];
-      await exclusive(() => writeJSON(pushFile, pushState));
+      if (hasSub(body.subId)) {
+        delete pushState.subs[body.subId];
+        await exclusive(() => writeJSON(pushFile, pushState));
+      }
       return send(res, 200, { ok: true });
     case '/push/schedule':
-      if (!pushState.subs[body.subId]) return send(res, 404, { error: 'unknown subscription' });
+      if (!hasSub(body.subId)) return send(res, 404, { error: 'unknown subscription' });
       schedule(body.subId, Array.isArray(body.jobs) ? body.jobs : []);
       return send(res, 200, { ok: true });
     case '/push/cancel':
@@ -255,8 +285,9 @@ async function handle(req, res) {
 await init();
 const server = http.createServer((req, res) => {
   handle(req, res).catch((err) => {
-    log('Error', req.method, req.url, err.message);
-    if (!res.headersSent) send(res, err.status || 500, { error: err.status ? err.message : 'server error' });
+    // Log the path only: book URLs carry the token in ?t=.
+    log('Error', req.method, (req.url || '').split('?')[0], err.message);
+    if (!res.headersSent) send(res, err.status || 500, { error: err.status ? err.message : 'server error' }, err.status === 413 ? { connection: 'close' } : {});
   });
 });
 server.listen(PORT, () => {

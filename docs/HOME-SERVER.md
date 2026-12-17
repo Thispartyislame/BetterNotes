@@ -59,17 +59,18 @@ docker compose logs -f             # Ctrl+C to stop following
 ```
 
 Open `http://pi.local:8080` (or `http://<pi-ip>:8080`) on any device at home. The sidebar shows
-**● Synced** when it's connected to the Pi.
+**Synced** (with a cloud icon) when it's connected to the Pi. On a phone, look for the small sync chip in the top bar.
+Other states you may see: **Saved on device**, **Not synced** or **Sync error** (changes are kept on the device and sync later).
 
 > Over plain `http://` on your LAN, notes, workouts and sync all work. Offline mode,
 > installing to the iPhone Home Screen, and Apple Watch alerts need **HTTPS**. Phase 3 adds it.
 
-**Access token (optional).** If `BN_TOKEN` is set in `.env`, enter the same value on each device in
-**⚙ Settings → Access token**. Use it if anyone else is on your Wi-Fi or tailnet.
+**Server password (optional).** If `BN_TOKEN` is set in `.env`, enter the same value on each device in
+**Settings → Sync → Server password**. Use it if anyone else is on your Wi-Fi or tailnet.
 
 ### Audiobooks
 
-BetterNotes includes an audiobook player (**🎧 Books**). The Pi streams books from a folder you
+BetterNotes includes an audiobook player (**Books**). The Pi streams books from a folder you
 choose, and your listening position syncs, so you can stop on your phone and carry on on your laptop.
 
 1. Make a folder on the Pi and copy your audiobooks into it (with `scp`, a USB stick, or a Samba share):
@@ -80,7 +81,7 @@ choose, and your listening position syncs, so you can stop on your phone and car
    ```
 2. Set the path in `.env` (`BN_AUDIOBOOKS=/home/<user>/audiobooks`), then `docker compose up -d`.
    The folder is mounted read-only. BetterNotes never changes your files.
-3. In the app, open **🎧 Books** and press **↻ Rescan** after copying in new books (it also rescans by itself every minute or so).
+3. In the app, open **Books** and press **Refresh** after copying in new books (it also rescans by itself every minute or so).
 
 Folder layouts it understands:
 ```
@@ -125,7 +126,7 @@ when a rest or interval timer ends, the Pi sends a Web Push notification and you
 1. On the iPhone, open your `https://…ts.net` URL in **Safari**.
 2. Tap **Share → Add to Home Screen**, then open BetterNotes **from the Home Screen icon**.
    (iOS only allows push notifications for Home Screen web apps, iOS 16.4 or later.)
-3. Go to **Workouts → Timer**. In the **Apple Watch & lock-screen alerts** card, tap **Turn on alerts** and allow notifications.
+3. Go to **Workouts → Timer**. In the **Apple Watch & lock-screen alerts** card, follow the setup steps listed in the card, then tap **Turn on alerts** and allow notifications.
 4. Tap **Send test (5 s)** and lock your phone. The watch should buzz.
 5. If the watch stays quiet, open the **Watch** app on your iPhone, go to **Notifications**, scroll to
    BetterNotes and make sure **Mirror iPhone Alerts** is on.
@@ -209,11 +210,11 @@ copy for your own apps: static files + JSON-file storage + sync + push.
 
 | Problem | Fix |
 |---|---|
-| Sidebar says **● This device only** | The page isn't being served by the Pi (e.g. you opened a local file or GitHub Pages copy). Open the Pi's URL. |
-| **● Needs access token** | Enter `BN_TOKEN` from `.env` in ⚙ Settings. |
+| Sidebar says **This device only** | The page isn't being served by the Pi (e.g. you opened a local file or GitHub Pages copy). Open the Pi's URL. |
+| Sidebar says **Needs server password** | Enter `BN_TOKEN` from `.env` in **Settings → Sync → Server password**. |
 | Alert card says "Opened over HTTPS ✗" | Use the `https://…ts.net` address, not `http://pi.local:8080`. |
 | No watch buzz | Lock the iPhone; check Watch app → Notifications → BetterNotes → Mirror iPhone Alerts; re-tap **Turn on alerts**. |
-| A book doesn't show up | Check it's inside `BN_AUDIOBOOKS`, press ↻ Rescan, and look for `Audiobooks: N found` in `docker compose logs`. |
+| A book doesn't show up | Check it's inside `BN_AUDIOBOOKS`, press **Refresh**, and look for `Audiobooks: N found` in `docker compose logs`. |
 | Book shows but won't play | The browser may not support the format (see Audiobooks above). Convert it to MP3 or M4B. |
 | Container keeps restarting | `docker compose logs betternotes`. |
 | Start over with empty server data | `docker compose down -v` (deletes the volume! back up first). Devices re-upload their local data on next sync. |

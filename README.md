@@ -58,7 +58,7 @@ in your browser and syncs through **your own Raspberry Pi**. There's no subscrip
 - **Gallery** of covers with progress bars, "Continue listening", search, sort and filters (in progress, not started, finished)
 - **Picks up where you left off**: position, chapter and speed are saved every few seconds and on pause, and
   sync through the Pi, so you can switch between phone and laptop. After a long pause it backs up 5 s so you don't miss a word.
-- **Player**: play/pause, skip back/forward (15/30 s by default, adjustable), previous/next chapter, a chapter list,
+- **Player**: play/pause, skip back/forward (15/30 s by default, adjustable in Settings → Audiobooks), previous/next chapter, a chapter list,
   seek within the chapter, speed 0.75×–3×, and a sleep timer (minutes or end of chapter, with fade-out)
 - Lock-screen, headphone, car and Apple Watch "Now Playing" controls (Media Session), plus `Space`, `←` and `→` on a keyboard
 - **Two places for books:**
