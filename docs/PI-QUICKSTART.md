@@ -79,7 +79,7 @@ No stick? Make a folder on the SD card instead with `mkdir -p ~/audiobooks` and 
 ```bash
 sudo apt install -y git
 cd ~
-git clone -b claude/ecstatic-edison-01zow6 https://github.com/thispartyislame/BetterNotes.git
+git clone -b main https://github.com/thispartyislame/BetterNotes.git
 cd BetterNotes
 cp .env.example .env
 openssl rand -hex 24     # copy this: it's your server password
