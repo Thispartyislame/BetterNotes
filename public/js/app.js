@@ -5,6 +5,8 @@ import { initWorkouts } from './workouts.js';
 import { initBooks } from './books.js';
 import { sanitizeHTML, htmlToText, escapeHTML as esc } from './sanitize.js';
 import { parseEnex } from './enex.js';
+import { icon, hydrateIcons } from './icons.js';
+import { toast, confirmSheet, promptSheet, popMenu, initChrome } from './ui.js';
 
 const $ = (s) => document.querySelector(s);
 const app = $('#app');
@@ -44,13 +46,7 @@ const defaultNotebookId = () =>
 
 /* ---------------- Utilities ---------------- */
 
-function toast(msg, ms = 2600) {
-  const t = $('#toast');
-  t.textContent = msg;
-  t.hidden = false;
-  clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => (t.hidden = true), ms);
-}
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 function fmtDate(ts) {
   const d = new Date(ts);
@@ -130,19 +126,25 @@ async function persist(note) {
     channel?.postMessage('changed');
   } catch (err) {
     console.error(err);
-    setStatus('Save failed');
-    toast('Could not save — your browser storage may be full.', 5000);
+    setStatus('failed');
+    toast('Could not save. Your browser storage may be full.', 5000);
+    return false;
   }
+  if (note.id === state.currentId && !dirty) setStatus('saved');
+  return true;
 }
 
+/* Save state of the open note ('' | 'editing' | 'saved' | 'failed'), shown with the sync state. */
+let saveState = '';
 function setStatus(s) {
-  $('#saveStatus').textContent = s;
+  saveState = s;
+  renderStatus();
 }
 
 function scheduleSave() {
   if (!current() || current().trashed) return;
   dirty = true;
-  setStatus('Editing…');
+  setStatus('editing');
   clearTimeout(saveTimer);
   saveTimer = setTimeout(flushSave, 600);
 }
@@ -161,7 +163,6 @@ async function flushSave() {
   renderList();
   renderMeta(n);
   await p;
-  if (!dirty) setStatus('Saved');
 }
 
 async function touch(n) {
@@ -190,39 +191,41 @@ function render() {
 }
 
 function renderSidebar() {
+  // Rows are rebuilt below; keep keyboard focus on the same row and button.
+  const f = document.activeElement;
+  const fRow = f?.closest?.('#sidebar [data-notebook], #sidebar [data-tag]');
+  const fSel = fRow && `[${fRow.dataset.notebook != null ? 'data-notebook' : 'data-tag'}="${CSS.escape(fRow.dataset.notebook ?? fRow.dataset.tag)}"] .${f.classList.contains('row-more') ? 'row-more' : 'side-link'}`;
+  renderSidebarRows();
+  if (fSel) document.querySelector(`#sidebar ${fSel}`)?.focus({ preventScroll: true });
+}
+
+function renderSidebarRows() {
   const live = liveNotes();
   const v = state.view;
   document.querySelectorAll('#sidebar [data-view]').forEach((btn) => {
     const t = btn.dataset.view;
     btn.classList.toggle('active', v.type === t);
+    if (v.type === t) btn.setAttribute('aria-current', 'true');
+    else btn.removeAttribute('aria-current');
     btn.querySelector('.count').textContent =
       t === 'all' ? live.length : t === 'pinned' ? live.filter((n) => n.pinned).length : state.notes.length - live.length || '';
   });
 
   const nbs = [...state.notebooks].sort((a, b) => a.name.localeCompare(b.name));
+  const row = (attr, on, ico, name, count, kind) => `<li class="side-row${on ? ' active' : ''}" ${attr}>
+        <button class="side-link"${on ? ' aria-current="true"' : ''}>${icon(ico, { size: 18 })}<span class="label">${esc(name)}</span><span class="count">${count}</span></button>
+        <button class="row-more" data-act="row-menu" aria-label="${esc(`${kind} options: ${name}`)}" title="Rename or delete" aria-haspopup="menu" aria-expanded="false">${icon('more', { size: 18 })}</button>
+      </li>`;
   $('#notebookList').innerHTML = nbs
-    .map(
-      (nb) => `<li class="${v.type === 'notebook' && v.id === nb.id ? 'active' : ''}" data-notebook="${esc(nb.id)}">
-        <span class="label">📓 ${esc(nb.name)}</span>
-        <span class="count">${live.filter((n) => n.notebookId === nb.id).length}</span>
-        <span class="row-actions"><button data-act="rename" title="Rename">✎</button><button data-act="delete" title="Delete">✕</button></span>
-      </li>`
-    )
+    .map((nb) => row(`data-notebook="${esc(nb.id)}"`, v.type === 'notebook' && v.id === nb.id, 'notebook', nb.name, live.filter((n) => n.notebookId === nb.id).length, 'Notebook'))
     .join('');
 
   const counts = new Map();
   live.forEach((n) => n.tags.forEach((t) => counts.set(t, (counts.get(t) || 0) + 1)));
   const tags = [...counts.keys()].sort((a, b) => a.localeCompare(b));
   $('#tagList').innerHTML = tags.length
-    ? tags
-        .map(
-          (t) => `<li class="${v.type === 'tag' && v.tag === t ? 'active' : ''}" data-tag="${esc(t)}">
-        <span class="label"># ${esc(t)}</span><span class="count">${counts.get(t)}</span>
-        <span class="row-actions"><button data-act="rename" title="Rename">✎</button><button data-act="delete" title="Delete">✕</button></span>
-      </li>`
-        )
-        .join('')
-    : '<li class="empty">No tags yet</li>';
+    ? tags.map((t) => row(`data-tag="${esc(t)}"`, v.type === 'tag' && v.tag === t, 'tag', t, counts.get(t), 'Tag')).join('')
+    : '<li class="empty">No tags yet. Add one under a note’s title.</li>';
   $('#tagSuggestions').innerHTML = tags.map((t) => `<option value="${esc(t)}">`).join('');
 
   $('#notebookSelect').innerHTML = nbs.map((nb) => `<option value="${esc(nb.id)}">${esc(nb.name)}</option>`).join('');
@@ -279,7 +282,7 @@ function viewTitle() {
 function renderList() {
   const list = visibleNotes();
   $('#listTitle').textContent = viewTitle();
-  $('#listCount').textContent = `${list.length} note${list.length === 1 ? '' : 's'}`;
+  $('#listCount').textContent = plural(list.length, 'note');
   $('#emptyTrashBtn').hidden = state.view.type !== 'trash' || !list.length;
   const { words } = parseSearch(state.search);
   const showNb = state.view.type !== 'notebook' && state.notebooks.length > 1;
@@ -287,14 +290,15 @@ function renderList() {
     ? list
         .map((n) => {
           const snippet = (n.text || '').replace(/\s+/g, ' ').slice(0, 180);
-          return `<li data-id="${esc(n.id)}" class="${n.id === state.currentId ? 'active' : ''}">
-            <div class="note-title">${n.pinned && !n.trashed ? '📌 ' : ''}${highlight(n.title || 'Untitled', words)}</div>
-            <div class="note-snippet">${highlight(snippet, words) || '&nbsp;'}</div>
-            <div class="note-meta"><span>${fmtDate(n.updatedAt)}</span>${showNb ? `<span>📓 ${esc(notebookName(n.notebookId))}</span>` : ''}${n.tags
+          const on = n.id === state.currentId;
+          return `<li><button class="note-link${on ? ' active' : ''}" data-id="${esc(n.id)}"${on ? ' aria-current="true"' : ''}>
+            <span class="note-title">${n.pinned && !n.trashed ? icon('pin', { size: 15, cls: 'pin-ico', label: 'Pinned' }) : ''}<span>${highlight(n.title || 'Untitled', words)}</span></span>
+            <span class="note-snippet">${highlight(snippet, words) || '&nbsp;'}</span>
+            <span class="note-meta"><span>${fmtDate(n.updatedAt)}</span>${showNb ? `<span class="note-nb">${icon('notebook', { size: 14 })}${esc(notebookName(n.notebookId))}</span>` : ''}${n.tags
               .slice(0, 3)
               .map((t) => `<span class="tag-pill">${esc(t)}</span>`)
-              .join('')}</div>
-          </li>`;
+              .join('')}</span>
+          </button></li>`;
         })
         .join('')
     : `<li class="empty">${state.search ? 'No notes match your search.' : state.view.type === 'trash' ? 'Trash is empty.' : 'No notes here yet.'}</li>`;
@@ -304,15 +308,16 @@ function renderEditorChrome(n) {
   $('#notebookSelect').value = n.notebookId;
   $('#pinBtn').classList.toggle('on', !!n.pinned);
   $('#pinBtn').title = n.pinned ? 'Unpin note' : 'Pin note';
+  $('#pinBtn').setAttribute('aria-pressed', String(!!n.pinned));
   $('#tagChips').innerHTML = n.tags
-    .map((t) => `<span class="chip">${esc(t)}${n.trashed ? '' : `<button data-remove-tag="${esc(t)}" title="Remove tag">×</button>`}</span>`)
+    .map((t) => `<span class="chip">${esc(t)}${n.trashed ? '' : `<button data-remove-tag="${esc(t)}" title="Remove tag" aria-label="${esc(`Remove tag ${t}`)}">${icon('close', { size: 14 })}</button>`}</span>`)
     .join('');
   renderMeta(n);
 }
 
 function renderMeta(n) {
   const words = (n.text || '').split(/\s+/).filter(Boolean).length;
-  $('#noteMeta').innerHTML = `<span>Created ${esc(fmtFull(n.createdAt))}</span><span>Edited ${esc(fmtFull(n.updatedAt))}</span><span>${words} word${words === 1 ? '' : 's'}</span>`;
+  $('#noteMeta').innerHTML = `<span>Created ${esc(fmtFull(n.createdAt))}</span><span>Edited ${esc(fmtFull(n.updatedAt))}</span><span>${plural(words, 'word')}</span>`;
 }
 
 function setPane(p) {
@@ -341,11 +346,16 @@ function openNote(id) {
   $('#pinBtn').hidden = ro;
   $('#moreBtn').hidden = ro;
   $('#notebookSelect').disabled = ro;
-  setStatus('');
+  // What's on screen is already stored on this device; say so, and where it's synced.
+  setStatus(ro ? '' : 'saved');
   savedRange = null;
   renderEditorChrome(n);
   $('#editorScroll').scrollTop = 0;
-  document.querySelectorAll('#noteList li[data-id]').forEach((li) => li.classList.toggle('active', li.dataset.id === id));
+  document.querySelectorAll('#noteList .note-link').forEach((b) => {
+    b.classList.toggle('active', b.dataset.id === id);
+    if (b.dataset.id === id) b.setAttribute('aria-current', 'true');
+    else b.removeAttribute('aria-current');
+  });
   store.set('bn.last', id);
   setPane('editor');
 }
@@ -386,14 +396,30 @@ function newNote(extra = {}) {
   return n;
 }
 
+let undoToast = null;
+
 async function trashNote(n) {
   if (!n) return;
   await flushSave();
+  const wasPinned = n.pinned;
   n.trashed = true;
   n.pinned = false;
   await touch(n);
   closeEditor();
-  toast('Moved to trash');
+  undoToast = toast('Moved to trash', {
+    action: 'Undo',
+    onAction: async () => {
+      // Deleted for good in the meantime (Empty trash, another device): nothing to bring back.
+      const back = state.notes.find((x) => x.id === n.id); // a sync may have swapped the object
+      if (!back || !back.trashed) return;
+      back.trashed = false;
+      back.pinned = wasPinned;
+      if (!state.notebooks.some((nb) => nb.id === back.notebookId)) back.notebookId = defaultNotebookId();
+      await touch(back);
+      openNote(back.id);
+      toast('Note restored');
+    },
+  });
 }
 
 async function restoreNote(n) {
@@ -405,7 +431,9 @@ async function restoreNote(n) {
 }
 
 async function deleteForever(n) {
-  if (!confirm(`Permanently delete “${n.title || 'Untitled'}”? This cannot be undone.`)) return;
+  const ok = await confirmSheet({ title: `Delete “${n.title || 'Untitled'}” forever?`, body: 'This can’t be undone.', confirmLabel: 'Delete forever', danger: true });
+  if (!ok) return;
+  undoToast?.close();
   state.notes = state.notes.filter((x) => x.id !== n.id);
   await db.remove('notes', n.id);
   channel?.postMessage('changed');
@@ -415,7 +443,10 @@ async function deleteForever(n) {
 
 async function emptyTrash() {
   const trashed = state.notes.filter((n) => n.trashed);
-  if (!trashed.length || !confirm(`Permanently delete ${trashed.length} note(s) in the trash?`)) return;
+  if (!trashed.length) return;
+  const ok = await confirmSheet({ title: `Empty the trash?`, body: `${plural(trashed.length, 'note')} will be deleted forever. This can’t be undone.`, confirmLabel: 'Empty trash', danger: true });
+  if (!ok) return;
+  undoToast?.close();
   await db.remove('notes', trashed.map((n) => n.id));
   state.notes = state.notes.filter((n) => !n.trashed);
   channel?.postMessage('changed');
@@ -433,7 +464,7 @@ function setView(v) {
 /* ---------------- Notebooks & tags ---------------- */
 
 async function addNotebook() {
-  const name = prompt('Notebook name')?.trim();
+  const name = await promptSheet({ title: 'New notebook', label: 'Name', confirmLabel: 'Create notebook' });
   if (!name) return;
   const nb = { id: uid(), name, createdAt: Date.now(), updatedAt: Date.now() };
   state.notebooks.push(nb);
@@ -444,7 +475,7 @@ async function addNotebook() {
 
 async function renameNotebook(id) {
   const nb = state.notebooks.find((b) => b.id === id);
-  const name = prompt('Rename notebook', nb.name)?.trim();
+  const name = await promptSheet({ title: 'Rename notebook', label: 'Name', value: nb.name, confirmLabel: 'Rename' });
   if (!name || name === nb.name) return;
   nb.name = name;
   nb.updatedAt = Date.now();
@@ -457,7 +488,13 @@ async function deleteNotebook(id) {
   if (state.notebooks.length === 1) return toast('You need at least one notebook.');
   const nb = state.notebooks.find((b) => b.id === id);
   const notes = liveNotes().filter((n) => n.notebookId === id);
-  if (!confirm(`Delete notebook “${nb.name}”?${notes.length ? ` Its ${notes.length} note(s) will be moved to the trash.` : ''}`)) return;
+  const ok = await confirmSheet({
+    title: `Delete notebook “${nb.name}”?`,
+    body: notes.length ? `Its ${plural(notes.length, 'note')} will move to the trash, where you can still restore ${notes.length === 1 ? 'it' : 'them'}.` : 'It has no notes.',
+    confirmLabel: 'Delete notebook',
+    danger: true,
+  });
+  if (!ok) return;
   await flushSave();
   notes.forEach((n) => { n.trashed = true; n.pinned = false; n.updatedAt = Date.now(); });
   await db.save('notes', notes);
@@ -470,7 +507,7 @@ async function deleteNotebook(id) {
 }
 
 async function renameTag(tag) {
-  const name = prompt('Rename tag', tag)?.trim();
+  const name = (await promptSheet({ title: 'Rename tag', label: 'Name', value: tag, confirmLabel: 'Rename' }))?.replace(/^#/, '');
   if (!name || name === tag) return;
   const changed = state.notes.filter((n) => n.tags.includes(tag));
   changed.forEach((n) => { n.tags = [...new Set(n.tags.map((t) => (t === tag ? name : t)))]; n.updatedAt = Date.now(); });
@@ -482,8 +519,9 @@ async function renameTag(tag) {
 }
 
 async function deleteTag(tag) {
-  if (!confirm(`Remove tag “${tag}” from all notes?`)) return;
   const changed = state.notes.filter((n) => n.tags.includes(tag));
+  const ok = await confirmSheet({ title: `Delete tag “${tag}”?`, body: `It will be removed from ${plural(changed.length, 'note')}. The notes themselves stay.`, confirmLabel: 'Delete tag', danger: true });
+  if (!ok) return;
   changed.forEach((n) => { n.tags = n.tags.filter((t) => t !== tag); n.updatedAt = Date.now(); });
   await db.save('notes', changed);
   channel?.postMessage('changed');
@@ -641,10 +679,94 @@ function updateToolbarState() {
     if (cmd === 'insertUnorderedList' && closestFromSelection('ul.checklist')) on = false;
     b?.classList.toggle('active', on);
   }
+  const block = currentBlock();
+  const style = BLOCKS.find((b) => b.tag === block) || BLOCKS[0];
+  const styleBtn = $('#toolbar .tb-style');
+  styleBtn.classList.toggle('active', style.tag !== 'p');
+  if ($('#tbStyleLabel').textContent !== style.short) $('#tbStyleLabel').textContent = style.short;
+  styleBtn.setAttribute('aria-label', `Text style: ${style.label}`);
+  document.querySelector('#toolbar [data-action="checklist"]').classList.toggle('active', !!closestFromSelection('ul.checklist'));
+  document.querySelectorAll('#toolbar [data-cmd]').forEach((b) => b.setAttribute('aria-pressed', String(b.classList.contains('active'))));
+}
+
+function currentBlock() {
   let block = '';
   try { block = (document.queryCommandValue('formatBlock') || '').toLowerCase(); } catch { /* ignore */ }
-  document.querySelectorAll('#toolbar [data-block]').forEach((b) => b.classList.toggle('active', b.dataset.block === block && block !== 'p'));
-  document.querySelector('#toolbar [data-action="checklist"]').classList.toggle('active', !!closestFromSelection('ul.checklist'));
+  return block || 'p';
+}
+
+const BLOCKS = [
+  { tag: 'p', label: 'Normal text', short: 'Text', icon: 'text' },
+  { tag: 'h1', label: 'Heading 1', short: 'H1', icon: 'heading' },
+  { tag: 'h2', label: 'Heading 2', short: 'H2', icon: 'heading' },
+  { tag: 'h3', label: 'Heading 3', short: 'H3', icon: 'heading' },
+  { tag: 'blockquote', label: 'Quote', short: 'Quote', icon: 'quote' },
+  { tag: 'pre', label: 'Code block', short: 'Code', icon: 'code' },
+];
+
+/** The toolbar's menus. Each item runs the same command a toolbar button would. */
+function toolbarMenu(kind) {
+  if (kind === 'style') {
+    const cur = currentBlock();
+    return BLOCKS.map((b) => ({ label: b.label, icon: b.icon, checked: b.tag === cur, onSelect: () => toggleBlock(b.tag) }));
+  }
+  if (kind === 'insert') {
+    return [
+      { label: 'Image', icon: 'image', onSelect: () => runTool({ action: 'image' }) },
+      { label: 'Attach a file', icon: 'attach', onSelect: () => runTool({ action: 'attach' }) },
+      { label: 'Table', icon: 'table', onSelect: () => runTool({ action: 'table' }) },
+      { label: 'Divider', icon: 'divider', onSelect: () => runTool({ cmd: 'insertHorizontalRule' }) },
+      { label: 'Date and time', icon: 'clock', onSelect: () => runTool({ action: 'date' }) },
+    ];
+  }
+  return [
+    { label: 'Underline', icon: 'underline', onSelect: () => runTool({ cmd: 'underline' }) },
+    { label: 'Strikethrough', icon: 'strike', onSelect: () => runTool({ cmd: 'strikeThrough' }) },
+    { label: 'Highlight', icon: 'highlight', onSelect: () => runTool({ action: 'highlight' }) },
+    'sep',
+    { label: 'Indent', icon: 'indent', onSelect: () => runTool({ cmd: 'indent' }) },
+    { label: 'Outdent', icon: 'outdent', onSelect: () => runTool({ cmd: 'outdent' }) },
+    { label: 'Clear formatting', icon: 'clear-format', onSelect: () => runTool({ cmd: 'removeFormat' }) },
+    'sep',
+    { label: 'Undo', icon: 'undo', onSelect: () => runTool({ cmd: 'undo' }) },
+    { label: 'Redo', icon: 'redo', onSelect: () => runTool({ cmd: 'redo' }) },
+  ];
+}
+
+async function runTool({ cmd, block, action }) {
+  if (cmd) return exec(cmd);
+  if (block) return toggleBlock(block);
+  switch (action) {
+    case 'checklist': return toggleChecklist();
+    case 'highlight': {
+      restoreSelection();
+      document.execCommand('styleWithCSS', false, true);
+      document.execCommand('hiliteColor', false, '#fff1a8');
+      document.execCommand('styleWithCSS', false, false);
+      return scheduleSave();
+    }
+    case 'link': {
+      rememberSelection();
+      const range = savedRange?.cloneRange();
+      const sel = range && !range.collapsed ? range.toString() : '';
+      let url = await promptSheet({ title: sel ? 'Link the selected text' : 'Insert a link', label: 'Web address', placeholder: 'https://', inputmode: 'url', confirmLabel: 'Add link' });
+      if (!url) return;
+      // The sheet took focus; put the caret or selection back exactly where it was.
+      editor.focus();
+      if (range) { const s = getSelection(); s.removeAllRanges(); s.addRange(range); savedRange = range; }
+      if (!/^(https?:|mailto:|tel:)/i.test(url)) url = `https://${url}`;
+      if (sel) exec('createLink', url);
+      else insertHTML(`<a href="${esc(url)}">${esc(url)}</a>&nbsp;`);
+      return;
+    }
+    case 'image': return $('#imageInput').click();
+    case 'attach': return $('#attachInput').click();
+    case 'table': {
+      const row = `<tr>${'<td><br></td>'.repeat(3)}</tr>`;
+      return insertHTML(`<table><tbody>${row.repeat(3)}</tbody></table><p><br></p>`);
+    }
+    case 'date': return insertHTML(esc(new Date().toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })));
+  }
 }
 
 function noteToMarkdown(n) {
@@ -788,11 +910,24 @@ async function importFiles(files) {
 
 /* ---------------- Theme ---------------- */
 
+const THEMES = { auto: ['Auto', 'theme-auto', 'matches your device'], light: ['Light', 'sun', ''], dark: ['Dark', 'moon', ''] };
+const THEME_ORDER = ['auto', 'light', 'dark'];
+
 function applyTheme(t) {
+  if (!THEMES[t]) t = 'auto';
   if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
   else delete document.documentElement.dataset.theme;
-  $('#themeBtn').textContent = t === 'light' ? 'Light' : t === 'dark' ? 'Dark' : 'Auto';
-  $('#themeBtn').title = `Theme: ${t || 'auto'} (click to change)`;
+  const [name, ico, note] = THEMES[t];
+  const next = THEMES[THEME_ORDER[(THEME_ORDER.indexOf(t) + 1) % 3]][0];
+  $('#themeLabel').textContent = `Theme: ${name}`;
+  $('#themeBtn .theme-ico').innerHTML = icon(ico, { size: 18 });
+  $('#themeBtn').title = `Theme: ${name}${note ? ` (${note})` : ''}. Click for ${next}.`;
+  $('#themeBtn').setAttribute('aria-label', `Theme: ${name}. Switch to ${next}`);
+  // Keep the browser chrome (iOS status bar, Android toolbar) in step with the theme.
+  requestAnimationFrame(() => {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.content = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || '#ffffff';
+  });
 }
 
 /* ---------------- Events ---------------- */
@@ -806,34 +941,55 @@ function bindEvents() {
   $('#emptyTrashBtn').addEventListener('click', emptyTrash);
 
   $('#sidebar').addEventListener('click', (e) => {
-    const act = e.target.closest('[data-act]')?.dataset.act;
+    const menuBtn = e.target.closest('[data-act="row-menu"]');
     const nbEl = e.target.closest('[data-notebook]');
     const tagEl = e.target.closest('[data-tag]');
     const viewEl = e.target.closest('[data-view]');
     if (nbEl) {
       const id = nbEl.dataset.notebook;
-      if (act === 'rename') return renameNotebook(id);
-      if (act === 'delete') return deleteNotebook(id);
-      return setView({ type: 'notebook', id });
+      if (menuBtn) {
+        return popMenu(menuBtn, [
+          { label: 'Rename notebook', icon: 'edit', onSelect: () => renameNotebook(id) },
+          { label: 'Delete notebook', icon: 'trash', danger: true, onSelect: () => deleteNotebook(id) },
+        ], { label: 'Notebook options' });
+      }
+      if (e.target.closest('.side-link')) setView({ type: 'notebook', id });
+      return;
     }
     if (tagEl) {
       const tag = tagEl.dataset.tag;
-      if (act === 'rename') return renameTag(tag);
-      if (act === 'delete') return deleteTag(tag);
-      return setView({ type: 'tag', tag });
+      if (menuBtn) {
+        return popMenu(menuBtn, [
+          { label: 'Rename tag', icon: 'edit', onSelect: () => renameTag(tag) },
+          { label: 'Delete tag', icon: 'trash', danger: true, onSelect: () => deleteTag(tag) },
+        ], { label: 'Tag options' });
+      }
+      if (e.target.closest('.side-link')) setView({ type: 'tag', tag });
+      return;
     }
     if (viewEl) setView({ type: viewEl.dataset.view });
   });
 
   $('#noteList').addEventListener('click', (e) => {
-    const li = e.target.closest('li[data-id]');
-    if (li) openNote(li.dataset.id);
+    const b = e.target.closest('.note-link');
+    if (b) openNote(b.dataset.id);
+  });
+  // Up/Down walk the note list; Home/End jump to the ends.
+  $('#noteList').addEventListener('keydown', (e) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+    const links = [...document.querySelectorAll('#noteList .note-link')];
+    const i = links.indexOf(document.activeElement);
+    if (i < 0) return;
+    e.preventDefault();
+    const j = e.key === 'Home' ? 0 : e.key === 'End' ? links.length - 1 : Math.max(0, Math.min(links.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)));
+    links[j].focus();
   });
 
   $('#search').addEventListener('input', (e) => { state.search = e.target.value; renderList(); });
   $('#search').addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { e.target.value = ''; state.search = ''; renderList(); e.target.blur(); }
     if (e.key === 'Enter') { const first = visibleNotes()[0]; if (first) openNote(first.id); }
+    if (e.key === 'ArrowDown') { e.preventDefault(); document.querySelector('#noteList .note-link')?.focus(); }
   });
   $('#sortSelect').value = state.sort;
   $('#sortSelect').addEventListener('change', (e) => { state.sort = e.target.value; store.set('bn.sort', state.sort); renderList(); });
@@ -860,13 +1016,9 @@ function bindEvents() {
     await touch(n);
   });
 
-  $('#moreBtn').addEventListener('click', (e) => { e.stopPropagation(); $('#moreMenu').hidden = !$('#moreMenu').hidden; });
-  document.addEventListener('click', (e) => { if (!e.target.closest('.menu-wrap')) $('#moreMenu').hidden = true; });
-  $('#moreMenu').addEventListener('click', async (e) => {
-    const act = e.target.closest('[data-menu]')?.dataset.menu;
-    $('#moreMenu').hidden = true;
+  const noteAction = async (act) => {
     const n = current();
-    if (!n || !act) return;
+    if (!n) return;
     await flushSave();
     if (act === 'trash') trashNote(n);
     if (act === 'export-html') exportNoteHTML(n);
@@ -876,7 +1028,15 @@ function bindEvents() {
       const { id, createdAt, updatedAt, ...rest } = n;
       newNote({ ...rest, tags: [...n.tags], title: `${n.title || 'Untitled'} (copy)`, pinned: false });
     }
-  });
+  };
+  $('#moreBtn').addEventListener('click', (e) => popMenu(e.currentTarget, [
+    { label: 'Duplicate', icon: 'notes', onSelect: () => noteAction('duplicate') },
+    { label: 'Export as HTML', icon: 'download', onSelect: () => noteAction('export-html') },
+    { label: 'Export as Markdown', icon: 'download', onSelect: () => noteAction('export-md') },
+    { label: 'Print', icon: 'notes', onSelect: () => noteAction('print') },
+    'sep',
+    { label: 'Move to trash', icon: 'trash', danger: true, onSelect: () => noteAction('trash') },
+  ], { label: 'Note actions' }));
 
   $('#restoreBtn').addEventListener('click', () => current() && restoreNote(current()));
   $('#deleteForeverBtn').addEventListener('click', () => current() && deleteForever(current()));
@@ -904,35 +1064,32 @@ function bindEvents() {
   toolbar.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
-    if (b.dataset.cmd) return exec(b.dataset.cmd);
-    if (b.dataset.block) return toggleBlock(b.dataset.block);
-    switch (b.dataset.action) {
-      case 'checklist': return toggleChecklist();
-      case 'highlight': {
-        restoreSelection();
-        document.execCommand('styleWithCSS', false, true);
-        document.execCommand('hiliteColor', false, '#fff1a8');
-        document.execCommand('styleWithCSS', false, false);
-        return scheduleSave();
-      }
-      case 'link': {
-        const sel = getSelection().toString();
-        let url = prompt('Link URL', 'https://')?.trim();
-        if (!url || url === 'https://') return;
-        if (!/^(https?:|mailto:|tel:)/i.test(url)) url = `https://${url}`;
-        if (sel) exec('createLink', url);
-        else insertHTML(`<a href="${esc(url)}">${esc(url)}</a>&nbsp;`);
-        return;
-      }
-      case 'image': return $('#imageInput').click();
-      case 'attach': return $('#attachInput').click();
-      case 'table': {
-        const row = `<tr>${'<td><br></td>'.repeat(3)}</tr>`;
-        return insertHTML(`<table><tbody>${row.repeat(3)}</tbody></table><p><br></p>`);
-      }
-      case 'date': return insertHTML(esc(new Date().toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })));
+    if (b.dataset.menuOpen) {
+      const labels = { style: 'Text style', insert: 'Insert', more: 'More formatting' };
+      return popMenu(b, toolbarMenu(b.dataset.menuOpen), { label: labels[b.dataset.menuOpen], align: b.dataset.menuOpen === 'style' ? 'start' : 'end' });
     }
+    runTool(b.dataset);
   });
+  // Arrow keys move between toolbar buttons (one tab stop for the whole toolbar).
+  toolbar.addEventListener('keydown', (e) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+    const btns = [...toolbar.querySelectorAll('button')];
+    const i = btns.indexOf(document.activeElement);
+    if (i < 0) return;
+    e.preventDefault();
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? btns.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + btns.length) % btns.length;
+    btns.forEach((b, j) => (b.tabIndex = j === next ? 0 : -1));
+    btns[next].focus();
+  });
+  toolbar.querySelectorAll('button').forEach((b, j) => (b.tabIndex = j === 0 ? 0 : -1));
+  // On a phone the toolbar is one scrolling row: fade whichever edge has more buttons behind it.
+  const fade = () => {
+    const wrap = toolbar.parentElement;
+    wrap.classList.toggle('fade-l', toolbar.scrollLeft > 4);
+    wrap.classList.toggle('fade-r', toolbar.scrollLeft + toolbar.clientWidth < toolbar.scrollWidth - 4);
+  };
+  toolbar.addEventListener('scroll', fade, { passive: true });
+  new ResizeObserver(fade).observe(toolbar);
   $('#imageInput').addEventListener('change', async (e) => { await insertFiles([...e.target.files]); e.target.value = ''; });
   $('#attachInput').addEventListener('change', async (e) => { await insertFiles([...e.target.files]); e.target.value = ''; });
 
@@ -1008,8 +1165,7 @@ function bindEvents() {
   $('#importInput').addEventListener('change', async (e) => { await importFiles([...e.target.files]); e.target.value = ''; });
   $('#exportBtn').addEventListener('click', exportBackup);
   $('#themeBtn').addEventListener('click', () => {
-    const order = ['auto', 'light', 'dark'];
-    const next = order[(order.indexOf(store.get('bn.theme', 'auto')) + 1) % 3];
+    const next = THEME_ORDER[(THEME_ORDER.indexOf(store.get('bn.theme', 'auto')) + 1) % 3];
     store.set('bn.theme', next);
     applyTheme(next);
   });
@@ -1051,8 +1207,13 @@ function bindEvents() {
   // Settings
   $('#settingsBtn').addEventListener('click', openSettings);
   $('#syncStatus').addEventListener('click', openSettings);
-  $('#settingsForm').addEventListener('submit', saveSettings);
+  document.querySelectorAll('.sync-chip').forEach((b) => b.addEventListener('click', openSettings));
+  $('#settingsForm').addEventListener('change', saveSetting);
+  $('#settingsForm').addEventListener('submit', (e) => { e.preventDefault(); saveSetting({ target: e.target.token }); $('#settingsDialog').close(); });
   $('#settingsClose').addEventListener('click', () => $('#settingsDialog').close());
+  // A click on the backdrop closes it too. Every change is already saved.
+  $('#settingsDialog').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
+  $('#settingsDialog').addEventListener('keydown', (e) => { if (e.key === 'Escape') e.stopPropagation(); });
   $('#syncNowBtn').addEventListener('click', async () => { await serverHealth(true); syncNow(); });
 }
 
@@ -1086,7 +1247,11 @@ function setMode(mode) {
   if (mode !== 'notes') flushSave();
   app.dataset.mode = mode;
   store.set('bn.mode', mode);
-  document.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
+  document.querySelectorAll('[data-mode]').forEach((b) => {
+    b.classList.toggle('on', b.dataset.mode === mode);
+    if (b.dataset.mode === mode) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
   if (mode === 'notes') setPane(state.currentId && matchMedia('(max-width: 800px)').matches ? 'editor' : 'list');
   else setPane('list');
   workouts?.updateBar();
@@ -1110,35 +1275,91 @@ async function openSettings() {
   const f = $('#settingsForm');
   f.units.value = settings().units;
   f.rest.value = String(settings().rest);
+  f.skipBack.value = store.get('bn.skipBack', '15');
+  f.skipFwd.value = store.get('bn.skipFwd', '30');
   f.token.value = getToken();
+  $('#settingsSaved').textContent = 'Changes save as you make them.';
+  $('#settingsDialog').showModal();
   const h = await serverHealth(true);
   $('#serverInfo').innerHTML = h
-    ? `Connected to your home server <b>${esc(h.name || 'BetterNotes')}</b>${h.auth ? ' (access token required)' : ''}.`
-    : 'No home server detected. Data is stored in this browser only. See <code>docs/HOME-SERVER.md</code> to set up your Raspberry Pi.';
+    ? `Connected to your home server <b>${esc(h.name || 'BetterNotes')}</b>.${h.auth ? ' It asks for a password.' : ''}`
+    : 'No home server found, so everything stays in this browser on this device. To sync between devices:';
+  $('#serverSteps').hidden = !!h;
   $('#tokenRow').hidden = !h;
   $('#syncNowBtn').hidden = !h;
-  $('#settingsDialog').showModal();
 }
 
-function saveSettings(e) {
-  e.preventDefault();
-  const f = e.target;
-  store.set('bn.units', f.units.value);
-  store.set('bn.rest', f.rest.value);
-  if (f.token.value !== getToken()) { setToken(f.token.value.trim()); syncNow(); }
-  $('#settingsDialog').close();
-  workouts.render();
-  toast('Settings saved');
+/** Settings save as they change, so closing the dialog (Esc, backdrop, Done) never loses anything. */
+function saveSetting(e) {
+  const el = e.target;
+  if (!el?.name) return;
+  const v = el.value;
+  if (el.name === 'units') store.set('bn.units', v);
+  else if (el.name === 'rest') store.set('bn.rest', v);
+  else if (el.name === 'skipBack') store.set('bn.skipBack', v);
+  else if (el.name === 'skipFwd') store.set('bn.skipFwd', v);
+  else if (el.name === 'token') {
+    if (v.trim() === getToken()) return;
+    setToken(v.trim());
+    syncNow();
+  } else return;
+  if (el.name === 'units' || el.name === 'rest') workouts.render();
+  if (el.name === 'skipBack' || el.name === 'skipFwd') books.render();
+  $('#settingsSaved').textContent = 'Saved.';
+}
+
+/* ---------------- Save and sync status ---------------- */
+// One place decides what "saved" and "synced" look like: the sidebar line, the chips in the
+// phone top bars, and the editor head.
+
+let syncSt = { status: 'local', message: '' };
+const SYNC = {
+  local: { icon: 'device', short: 'On device', long: 'This device only', hint: 'No home server. Everything is saved in this browser.' },
+  offline: { icon: 'cloud-off', short: 'Offline', long: 'Offline · saved on device', hint: 'Saved on this device. It will sync when you’re back online.' },
+  syncing: { icon: 'sync', short: 'Syncing', long: 'Syncing…', hint: 'Syncing with your home server…' },
+  synced: { icon: 'cloud-check', short: 'Synced', long: 'Synced', hint: 'All changes synced with your home server.' },
+  error: { icon: 'alert', short: 'Sync error', long: 'Sync error · saved on device', hint: 'Couldn’t reach your home server. Changes are saved on this device and will sync later.' },
+  auth: { icon: 'key', short: 'Password', long: 'Needs server password', hint: 'Your home server needs a password. Open Settings to enter it.' },
+};
+
+function renderStatus() {
+  const st = syncSt.status;
+  const s = SYNC[st] || SYNC.local;
+  const hint = syncSt.message && st !== 'synced' && st !== 'local' ? `${s.hint} (${syncSt.message})` : s.hint;
+  const side = $('#syncStatus');
+  side.dataset.status = st;
+  side.title = `${hint} Click for sync settings.`;
+  side.querySelector('.sync-ico').innerHTML = icon(s.icon, { size: 16 });
+  if ($('#syncLabel').textContent !== s.long) $('#syncLabel').textContent = s.long;
+  document.querySelectorAll('.sync-chip').forEach((c) => {
+    c.dataset.status = st;
+    c.innerHTML = `${icon(s.icon, { size: 16 })}<span>${s.short}</span>`;
+    c.setAttribute('aria-label', `${s.long}. Sync settings`);
+    c.title = hint;
+  });
+  // Editor head: the note's own save state first, then where it is.
+  const el = $('#saveStatus');
+  let text = '';
+  let short = '';
+  let cls = '';
+  if (saveState === 'editing') text = short = 'Editing…';
+  else if (saveState === 'failed') { text = short = 'Not saved'; cls = 'bad'; }
+  else if (saveState === 'saved') {
+    text = st === 'synced' ? 'Saved · synced' : st === 'syncing' ? 'Saved · syncing' : st === 'local' ? 'Saved on device' : st === 'offline' ? 'Saved · offline' : 'Saved · not synced';
+    short = st === 'synced' ? 'Synced' : st === 'error' || st === 'auth' ? 'Not synced' : 'Saved';
+    cls = st === 'error' || st === 'auth' ? 'warn' : '';
+  }
+  el.dataset.state = cls;
+  // The phone editor head is narrow: it shows the short form, the full text is in the title.
+  el.innerHTML = text ? `${saveState === 'saved' ? icon(s.icon, { size: 15 }) : ''}<span class="ss-long">${text}</span><span class="ss-short">${short}</span>` : '';
+  el.title = text ? hint : '';
+  const info = $('#syncInfo');
+  if (info) info.textContent = syncSt.message || '';
 }
 
 function renderSyncStatus(st) {
-  const el = $('#syncStatus');
-  const labels = { local: '● This device only', offline: '● Offline', syncing: '● Syncing…', synced: '● Synced', error: '● Sync error', auth: '● Needs access token' };
-  el.textContent = labels[st.status] || st.status;
-  el.dataset.status = st.status;
-  el.title = st.message || '';
-  const info = $('#syncInfo');
-  if (info) info.textContent = st.message || '';
+  syncSt = { status: st.status, message: st.message || '' };
+  renderStatus();
 }
 
 /* ---------------- Init ---------------- */
@@ -1147,17 +1368,18 @@ const WELCOME = `<p>BetterNotes is a free, private notes and workout app. It run
 <h2>Things to try</h2>
 <ul class="checklist">
 <li data-checked="true">Open BetterNotes</li>
-<li>Create a note with <b>＋ New note</b> (or press <kbd>Alt</kbd>+<kbd>N</kbd>)</li>
+<li>Create a note with <b>New note</b> (or press <kbd>Alt</kbd>+<kbd>N</kbd>)</li>
 <li>Click a checkbox to tick it off</li>
 <li>Paste or drag an image or file straight into a note</li>
 <li>Add a tag below the title, then filter by it in the sidebar</li>
 <li>Search with <kbd>/</kbd>. Use <code>tag:work</code> or <code>"exact phrase"</code></li>
 </ul>
 <h2>Coming from Evernote?</h2>
-<p>In Evernote, export a notebook as <b>.enex</b>, then click <b>⬆ Import</b> in the sidebar (or drop the file onto this window). Formatting, checklists, images, attachments, tags and dates are kept.</p>
-<blockquote>Your notes live in this browser's storage. Use <b>⬇ Backup</b> now and then to save a copy, or to move your notes to another device.</blockquote>`;
+<p>In Evernote, export a notebook as <b>.enex</b>, then click <b>Import</b> in the sidebar (or drop the file onto this window). Formatting, checklists, images, attachments, tags and dates are kept.</p>
+<blockquote>Your notes live in this browser's storage. Use <b>Backup</b> now and then to save a copy, or to move your notes to another device.</blockquote>`;
 
 async function init() {
+  hydrateIcons();
   applyTheme(store.get('bn.theme', 'auto'));
   try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch { /* ignore */ }
 
@@ -1201,6 +1423,7 @@ async function init() {
   books.refreshServer();
 
   bindEvents();
+  initChrome();
   render();
   app.dataset.mode = '';
   const h = location.hash.slice(1);
@@ -1222,7 +1445,7 @@ async function init() {
 
   const lastBackup = Number(store.get('bn.lastBackup', '0'));
   if (state.notes.length > 5 && Date.now() - lastBackup > 14 * 864e5) {
-    setTimeout(() => toast('Tip: click ⬇ Backup to save a copy of your notes.', 5000), 1500);
+    setTimeout(() => toast('Tip: use Backup in the sidebar now and then to save a copy of your notes.', 5000), 1500);
   }
 }
 

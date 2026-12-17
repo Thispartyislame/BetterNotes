@@ -19,68 +19,70 @@
 <div id="app" data-pane="list">
   <aside id="sidebar">
     <div class="brand"><img src="icon.svg" alt=""> BetterNotes</div>
-    <div class="mode-switch" role="tablist">
-      <button data-mode="notes" class="on"><span>📝</span>Notes</button>
-      <button data-mode="workouts"><span>🏋️</span>Workouts</button>
-      <button data-mode="books"><span>🎧</span>Books</button>
-    </div>
+    <nav class="mode-switch" aria-label="Mode">
+      <button data-mode="notes" class="on" aria-current="page"><span data-icon="notes"></span>Notes</button>
+      <button data-mode="workouts"><span data-icon="workouts"></span>Workouts</button>
+      <button data-mode="books"><span data-icon="books"></span>Books</button>
+    </nav>
     <div id="notesNav" class="side-section">
-      <button id="newNoteBtn" class="primary new-note">＋ New note</button>
-      <nav class="nav">
-        <button class="nav-item" data-view="all"><span>🗒️ All notes</span><span class="count"></span></button>
-        <button class="nav-item" data-view="pinned"><span>📌 Pinned</span><span class="count"></span></button>
+      <button id="newNoteBtn" class="primary new-note"><span data-icon="plus" data-icon-size="18"></span>New note</button>
+      <nav class="nav" aria-label="Notes">
+        <button class="nav-item" data-view="all"><span class="nav-label"><span data-icon="notes" data-icon-size="18"></span>All notes</span><span class="count"></span></button>
+        <button class="nav-item" data-view="pinned"><span class="nav-label"><span data-icon="pin" data-icon-size="18"></span>Pinned</span><span class="count"></span></button>
       </nav>
-      <div class="section-head"><span>Notebooks</span><button id="addNotebookBtn" class="icon-btn" title="New notebook">＋</button></div>
-      <ul id="notebookList" class="side-list"></ul>
-      <div class="section-head"><span>Tags</span></div>
-      <ul id="tagList" class="side-list"></ul>
-      <nav class="nav">
-        <button class="nav-item" data-view="trash"><span>🗑️ Trash</span><span class="count"></span></button>
+      <div class="section-head"><h2 id="nbHead">Notebooks</h2><button id="addNotebookBtn" class="icon-btn" title="New notebook" aria-label="New notebook"><span data-icon="plus" data-icon-size="16"></span></button></div>
+      <ul id="notebookList" class="side-list" aria-labelledby="nbHead"></ul>
+      <div class="section-head"><h2 id="tagHead">Tags</h2></div>
+      <ul id="tagList" class="side-list" aria-labelledby="tagHead"></ul>
+      <nav class="nav" aria-label="Trash">
+        <button class="nav-item" data-view="trash"><span class="nav-label"><span data-icon="trash" data-icon-size="18"></span>Trash</span><span class="count"></span></button>
       </nav>
     </div>
     <div id="workoutsNav" class="side-section">
-      <nav class="nav">
-        <button class="nav-item" data-wview="workout"><span>🏋️ Workout</span></button>
-        <button class="nav-item" data-wview="timer"><span>⏱ Timer</span></button>
-        <button class="nav-item" data-wview="history"><span>📅 History</span></button>
-        <button class="nav-item" data-wview="routines"><span>📋 Routines</span></button>
-        <button class="nav-item" data-wview="exercises"><span>📚 Exercises</span></button>
+      <nav class="nav" aria-label="Workouts">
+        <button class="nav-item" data-wview="workout"><span class="nav-label"><span data-icon="workouts" data-icon-size="18"></span>Workout</span></button>
+        <button class="nav-item" data-wview="timer"><span class="nav-label"><span data-icon="timer" data-icon-size="18"></span>Timer</span></button>
+        <button class="nav-item" data-wview="history"><span class="nav-label"><span data-icon="history" data-icon-size="18"></span>History</span></button>
+        <button class="nav-item" data-wview="routines"><span class="nav-label"><span data-icon="routines" data-icon-size="18"></span>Routines</span></button>
+        <button class="nav-item" data-wview="exercises"><span class="nav-label"><span data-icon="exercises" data-icon-size="18"></span>Exercises</span></button>
       </nav>
     </div>
     <div id="booksNav" class="side-section">
-      <nav class="nav">
-        <button class="nav-item" data-bview="books"><span>📚 Library</span></button>
-        <button class="nav-item" data-bview="listen"><span>▶ Now playing</span></button>
+      <nav class="nav" aria-label="Audiobooks">
+        <button class="nav-item" data-bview="books"><span class="nav-label"><span data-icon="library" data-icon-size="18"></span>Library</span></button>
+        <button class="nav-item" data-bview="listen"><span class="nav-label"><span data-icon="play" data-icon-size="18"></span>Now playing</span></button>
       </nav>
     </div>
-    <button id="syncStatus" class="sync-status" data-status="local">● This device only</button>
+    <button id="syncStatus" class="sync-status" data-status="local" title="Sync settings"><span class="sync-ico" aria-hidden="true"></span><span id="syncLabel" role="status" aria-live="polite">This device only</span></button>
     <div class="sidebar-footer">
-      <button id="importBtn" title="Import Evernote .enex or a BetterNotes backup">⬆ Import</button>
-      <button id="exportBtn" title="Download a backup of everything">⬇ Backup</button>
-      <button id="themeBtn" title="Toggle theme">Auto</button>
-      <button id="settingsBtn" title="Settings">⚙</button>
+      <button id="importBtn" title="Import Evernote .enex or a BetterNotes backup"><span data-icon="import" data-icon-size="18"></span>Import</button>
+      <button id="exportBtn" title="Download a backup of everything"><span data-icon="backup" data-icon-size="18"></span>Backup</button>
+      <button id="themeBtn" title="Theme: Auto (matches your device). Click for Light."><span class="theme-ico" aria-hidden="true"></span><span id="themeLabel">Theme: Auto</span></button>
+      <button id="settingsBtn"><span data-icon="settings" data-icon-size="18"></span>Settings</button>
     </div>
   </aside>
 
-  <section id="listPane">
+  <section id="listPane" aria-label="Note list">
     <header class="list-head">
-      <button id="menuBtn" class="icon-btn mobile-only" title="Menu">☰</button>
+      <button id="menuBtn" class="icon-btn mobile-only" title="Menu" aria-label="Menu"><span data-icon="menu"></span></button>
       <div class="list-heading">
         <h2 id="listTitle">All notes</h2>
         <span id="listCount" class="muted"></span>
       </div>
-      <select id="sortSelect" title="Sort">
+      <select id="sortSelect" title="Sort notes" aria-label="Sort notes">
         <option value="updated">Last edited</option>
         <option value="created">Date created</option>
         <option value="title">Title (A–Z)</option>
       </select>
-      <button id="newNoteBtn2" class="icon-btn mobile-only" title="New note">＋</button>
+      <button class="sync-chip mobile-only" data-status="local" aria-label="Sync status"></button>
     </header>
     <div class="search-wrap">
-      <input id="search" type="search" placeholder="Search…  (press / )" autocomplete="off">
+      <span class="search-ico" data-icon="search" data-icon-size="18"></span>
+      <input id="search" type="search" placeholder="Search notes  (press / )" aria-label="Search notes" autocomplete="off">
     </div>
     <button id="emptyTrashBtn" class="danger small" hidden>Empty trash</button>
-    <ul id="noteList"></ul>
+    <ul id="noteList" aria-label="Notes"></ul>
+    <button id="newNoteBtn2" class="fab mobile-only" aria-label="New note" title="New note"><span data-icon="plus" data-icon-size="26"></span></button>
   </section>
 
   <main id="editorPane">
@@ -90,97 +92,78 @@
     </div>
     <div id="editorWrap" hidden>
       <header class="editor-head">
-        <button id="backBtn" class="icon-btn mobile-only" title="Back">←</button>
-        <label class="nb-select">📓 <select id="notebookSelect" title="Move to notebook"></select></label>
-        <span id="saveStatus" class="muted"></span>
+        <button id="backBtn" class="icon-btn mobile-only" title="Back to notes" aria-label="Back to notes"><span data-icon="back"></span></button>
+        <label class="nb-select"><span data-icon="notebook" data-icon-size="18"></span><select id="notebookSelect" title="Move to notebook" aria-label="Notebook"></select></label>
+        <span id="saveStatus" class="save-status" role="status" aria-live="polite"></span>
         <span class="spacer"></span>
-        <button id="pinBtn" class="icon-btn" title="Pin note">📌</button>
+        <button id="pinBtn" class="icon-btn" title="Pin note" aria-label="Pin note" aria-pressed="false"><span data-icon="pin"></span></button>
         <div class="menu-wrap">
-          <button id="moreBtn" class="icon-btn" title="More">⋯</button>
-          <div id="moreMenu" class="menu" hidden>
-            <button data-menu="duplicate">Duplicate</button>
-            <button data-menu="export-html">Export as HTML</button>
-            <button data-menu="export-md">Export as Markdown</button>
-            <button data-menu="print">Print</button>
-            <button data-menu="trash" class="danger-text">Move to trash</button>
-          </div>
+          <button id="moreBtn" class="icon-btn" title="More actions" aria-label="More actions" aria-haspopup="menu" aria-expanded="false"><span data-icon="more"></span></button>
         </div>
       </header>
       <div id="trashBanner" class="banner" hidden>
-        This note is in the trash.
+        <span>This note is in the trash.</span>
         <button id="restoreBtn">Restore</button>
         <button id="deleteForeverBtn" class="danger small">Delete forever</button>
       </div>
-      <div id="toolbar" class="toolbar">
-        <button data-cmd="undo" title="Undo (Ctrl+Z)">↶</button>
-        <button data-cmd="redo" title="Redo (Ctrl+Y)">↷</button>
-        <span class="sep"></span>
-        <button data-block="p" title="Normal text">¶</button>
-        <button data-block="h1" title="Heading 1">H1</button>
-        <button data-block="h2" title="Heading 2">H2</button>
-        <button data-block="h3" title="Heading 3">H3</button>
-        <span class="sep"></span>
-        <button data-cmd="bold" title="Bold (Ctrl+B)"><b>B</b></button>
-        <button data-cmd="italic" title="Italic (Ctrl+I)"><i>I</i></button>
-        <button data-cmd="underline" title="Underline (Ctrl+U)"><u>U</u></button>
-        <button data-cmd="strikeThrough" title="Strikethrough"><s>S</s></button>
-        <button data-action="highlight" title="Highlight"><mark>H</mark></button>
-        <span class="sep"></span>
-        <button data-action="checklist" title="Checklist">☑</button>
-        <button data-cmd="insertUnorderedList" title="Bulleted list">•≡</button>
-        <button data-cmd="insertOrderedList" title="Numbered list">1≡</button>
-        <button data-cmd="outdent" title="Outdent">⇤</button>
-        <button data-cmd="indent" title="Indent">⇥</button>
-        <span class="sep"></span>
-        <button data-block="blockquote" title="Quote">❝</button>
-        <button data-block="pre" title="Code block">&lt;/&gt;</button>
-        <button data-action="link" title="Insert link">🔗</button>
-        <button data-action="image" title="Insert image">🖼</button>
-        <button data-action="attach" title="Attach file">📎</button>
-        <button data-action="table" title="Insert table">▦</button>
-        <button data-cmd="insertHorizontalRule" title="Divider">―</button>
-        <button data-action="date" title="Insert date/time">🕒</button>
-        <button data-cmd="removeFormat" title="Clear formatting">⌫</button>
+      <div class="toolbar-wrap">
+        <div id="toolbar" class="toolbar" role="toolbar" aria-label="Formatting">
+          <button data-menu-open="style" class="tb-style" title="Text style" aria-label="Text style" aria-haspopup="menu" aria-expanded="false"><span data-icon="text" data-icon-size="18"></span><span id="tbStyleLabel" class="tb-style-label">Text</span><span data-icon="chevron-down" data-icon-size="14"></span></button>
+          <span class="sep" aria-hidden="true"></span>
+          <button data-cmd="bold" title="Bold (Ctrl+B)" aria-label="Bold"><span data-icon="bold" data-icon-size="18"></span></button>
+          <button data-cmd="italic" title="Italic (Ctrl+I)" aria-label="Italic"><span data-icon="italic" data-icon-size="18"></span></button>
+          <span class="sep" aria-hidden="true"></span>
+          <button data-action="checklist" title="Checklist" aria-label="Checklist"><span data-icon="checklist" data-icon-size="18"></span></button>
+          <button data-cmd="insertUnorderedList" title="Bulleted list" aria-label="Bulleted list"><span data-icon="list-bullet" data-icon-size="18"></span></button>
+          <button data-cmd="insertOrderedList" title="Numbered list" aria-label="Numbered list"><span data-icon="list-numbered" data-icon-size="18"></span></button>
+          <span class="sep" aria-hidden="true"></span>
+          <button data-action="link" title="Insert link" aria-label="Insert link"><span data-icon="link" data-icon-size="18"></span></button>
+          <button data-menu-open="insert" class="tb-menu" title="Insert" aria-label="Insert" aria-haspopup="menu" aria-expanded="false"><span data-icon="plus" data-icon-size="18"></span><span class="tb-menu-label">Insert</span></button>
+          <button data-menu-open="more" class="tb-menu" title="More formatting" aria-label="More formatting" aria-haspopup="menu" aria-expanded="false"><span data-icon="more" data-icon-size="18"></span></button>
+        </div>
       </div>
       <div id="editorScroll" class="editor-scroll">
-        <input id="titleInput" class="title-input" placeholder="Title" autocomplete="off">
+        <input id="titleInput" class="title-input" placeholder="Title" aria-label="Note title" autocomplete="off">
         <div id="tagBar" class="tag-bar">
           <span id="tagChips"></span>
-          <input id="tagInput" list="tagSuggestions" placeholder="＋ Add tag" autocomplete="off">
+          <span class="tag-add"><span data-icon="tag" data-icon-size="16"></span><input id="tagInput" list="tagSuggestions" placeholder="Add tag" aria-label="Add a tag" autocomplete="off"></span>
         </div>
-        <div id="editor" class="editor" contenteditable="true" spellcheck="true"></div>
+        <div id="editor" class="editor" contenteditable="true" spellcheck="true" role="textbox" aria-multiline="true" aria-label="Note text"></div>
       </div>
       <footer id="noteMeta" class="note-meta-bar muted"></footer>
     </div>
   </main>
   <main id="workoutPane">
     <header class="wk-topbar">
-      <button id="wkMenuBtn" class="icon-btn" title="Menu" aria-label="Menu">☰</button>
+      <button id="wkMenuBtn" class="icon-btn" title="Menu" aria-label="Menu"><span data-icon="menu"></span></button>
       <span id="wkTopTitle">Workout</span>
+      <button class="sync-chip" data-status="local" aria-label="Sync status"></button>
     </header>
     <div id="wkContent" class="wk-content"></div>
-    <nav id="wkTabs" class="wk-tabs">
-      <button data-wview="workout"><span>🏋️</span>Workout</button>
-      <button data-wview="timer"><span>⏱</span>Timer</button>
-      <button data-wview="history"><span>📅</span>History</button>
-      <button data-wview="routines"><span>📋</span>Routines</button>
-      <button data-wview="exercises"><span>📚</span>Exercises</button>
+    <nav id="wkTabs" class="wk-tabs" aria-label="Workouts" data-bottom-chrome>
+      <button data-wview="workout"><span data-icon="workouts" data-icon-size="22"></span>Workout</button>
+      <button data-wview="timer"><span data-icon="timer" data-icon-size="22"></span>Timer</button>
+      <button data-wview="history"><span data-icon="history" data-icon-size="22"></span>History</button>
+      <button data-wview="routines"><span data-icon="routines" data-icon-size="22"></span>Routines</button>
+      <button data-wview="exercises"><span data-icon="exercises" data-icon-size="22"></span>Exercises</button>
     </nav>
   </main>
   <main id="booksPane">
     <header class="wk-topbar">
-      <button id="bkMenuBtn" class="icon-btn" title="Menu" aria-label="Menu">☰</button>
+      <button id="bkMenuBtn" class="icon-btn" title="Menu" aria-label="Menu"><span data-icon="menu"></span></button>
       <span id="bkTopTitle">Audiobooks</span>
-      <button id="bkTopMore" class="bk-top-btn" data-act="more" aria-label="More options" title="More options" hidden><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="5" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="19" cy="12" r="1.8" fill="currentColor"/></svg></button>
+      <button class="sync-chip" data-status="local" aria-label="Sync status"></button>
+      <button id="bkTopMore" class="bk-top-btn" data-act="more" aria-label="More options" title="More options" hidden><span data-icon="more" data-icon-size="22"></span></button>
     </header>
     <div id="bkContent" class="wk-content bk-content"></div>
-    <div id="bkMini" class="bk-mini" hidden></div>
-    <nav class="wk-tabs bk-tabs">
-      <button data-bview="books"><span>📚</span>Library</button>
-      <button data-bview="listen"><span>▶</span>Now playing</button>
+    <div id="bkMini" class="bk-mini" hidden data-bottom-chrome></div>
+    <nav class="wk-tabs bk-tabs" aria-label="Audiobooks" data-bottom-chrome>
+      <button data-bview="books"><span data-icon="library" data-icon-size="22"></span>Library</button>
+      <button data-bview="listen"><span data-icon="play" data-icon-size="22"></span>Now playing</button>
     </nav>
   </main>
 </div>
+<div id="nowStrip" class="bk-mini np-strip" hidden data-bottom-chrome aria-label="Now playing"></div>
 
 <audio id="bkAudio" preload="metadata"></audio>
 <div id="bkModal" class="modal" hidden><div id="bkModalCard" class="modal-card" role="dialog" aria-modal="true"></div></div>
@@ -190,18 +173,34 @@
 <div id="wkModal" class="modal" hidden><div id="wkModalCard" class="modal-card" role="dialog" aria-modal="true"></div></div>
 <div id="timerBar" class="timer-bar" hidden></div>
 
-<dialog id="settingsDialog" class="settings-dialog">
+<dialog id="settingsDialog" class="settings-dialog" aria-labelledby="settingsTitle" autofocus>
   <form id="settingsForm" class="form">
-    <div class="modal-head"><h2>Settings</h2><button type="button" id="settingsClose" class="icon-btn">✕</button></div>
-    <h3 class="wk-h3">Home server sync</h3>
-    <p id="serverInfo" class="small"></p>
-    <p id="syncInfo" class="small muted"></p>
-    <label id="tokenRow">Access token <small class="muted">(only if you set BN_TOKEN on the server)</small><input class="text-input" name="token" type="password" autocomplete="off"></label>
-    <button type="button" id="syncNowBtn" class="ghost small">Sync now</button>
-    <h3 class="wk-h3">Workouts</h3>
-    <label>Weight units<select class="text-input" name="units"><option value="lb">Pounds (lb, miles)</option><option value="kg">Kilograms (kg, km)</option></select></label>
-    <label>Default rest between sets<select class="text-input" name="rest"><option value="30">0:30</option><option value="45">0:45</option><option value="60">1:00</option><option value="75">1:15</option><option value="90">1:30</option><option value="120">2:00</option><option value="150">2:30</option><option value="180">3:00</option></select></label>
-    <button class="primary" type="submit">Save</button>
+    <div class="modal-head"><h2 id="settingsTitle">Settings</h2><button type="button" id="settingsClose" class="icon-btn" aria-label="Close settings" title="Close"><span data-icon="close"></span></button></div>
+    <section class="set-group" aria-labelledby="setSync">
+      <h3 id="setSync" class="set-h">Sync</h3>
+      <p id="serverInfo" class="small"></p>
+      <ol id="serverSteps" class="steps small" hidden>
+        <li>Run the BetterNotes server on your Raspberry Pi. On the Pi, in the BetterNotes folder: <code>docker compose up -d</code></li>
+        <li>On this device, open the app from the Pi’s address instead of this one, for example <code>http://pi.local:8080</code> at home, or your Tailscale <code>https://</code> address when you’re out.</li>
+        <li>To bring these notes along, use <b>Backup</b> here, then <b>Import</b> the file there.</li>
+      </ol>
+      <p id="syncInfo" class="small muted"></p>
+      <label id="tokenRow">Server password <span class="hint">Only needed if you set one on the server.</span><input class="text-input" name="token" type="password" autocomplete="off"></label>
+      <button type="button" id="syncNowBtn" class="ghost small"><span data-icon="sync" data-icon-size="16"></span>Sync now</button>
+    </section>
+    <section class="set-group" aria-labelledby="setWk">
+      <h3 id="setWk" class="set-h">Workouts</h3>
+      <label>Weight units<select class="text-input" name="units"><option value="lb">Pounds (lb, miles)</option><option value="kg">Kilograms (kg, km)</option></select></label>
+      <label>Default rest between sets<select class="text-input" name="rest"><option value="30">0:30</option><option value="45">0:45</option><option value="60">1:00</option><option value="75">1:15</option><option value="90">1:30</option><option value="120">2:00</option><option value="150">2:30</option><option value="180">3:00</option></select></label>
+    </section>
+    <section class="set-group" aria-labelledby="setBk">
+      <h3 id="setBk" class="set-h">Audiobooks</h3>
+      <div class="set-pair">
+        <label>Skip back<select class="text-input" name="skipBack"><option value="5">5 seconds</option><option value="10">10 seconds</option><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="45">45 seconds</option><option value="60">60 seconds</option></select></label>
+        <label>Skip forward<select class="text-input" name="skipFwd"><option value="10">10 seconds</option><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="45">45 seconds</option><option value="60">60 seconds</option><option value="90">90 seconds</option></select></label>
+      </div>
+    </section>
+    <div class="set-foot"><span id="settingsSaved" class="small muted" role="status" aria-live="polite">Changes save as you make them.</span><button class="primary" type="submit">Done</button></div>
   </form>
 </dialog>
 
@@ -209,7 +208,7 @@
 <input type="file" id="attachInput" multiple hidden>
 <input type="file" id="importInput" accept=".enex,.json,application/json" multiple hidden>
 <datalist id="tagSuggestions"></datalist>
-<div id="toast" class="toast" hidden></div>
+<div id="toast" class="toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
 <script type="module" src="js/app.js"></script>
 </body>
 </html>

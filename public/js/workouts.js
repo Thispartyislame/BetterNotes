@@ -273,7 +273,7 @@ export function initWorkouts(ctx) {
       ${w.entries.length ? '' : '<div class="empty-card muted">Add your first exercise to get started.</div>'}
       ${w.entries.map((e, i) => renderEntry(w, e, i)).join('')}
       <button class="primary wide" data-action="add-exercise">＋ Add exercise</button>
-      <textarea class="wk-notes" data-field="wnotes" placeholder="Workout notes: how did it feel?">${esc(w.notes || '')}</textarea>
+      <textarea class="wk-notes" data-field="wnotes" aria-label="Workout notes" placeholder="Workout notes: how did it feel?">${esc(w.notes || '')}</textarea>
     </div>`;
   }
 
@@ -430,7 +430,7 @@ export function initWorkouts(ctx) {
   function renderLibrary() {
     return `<div class="wk-page">
       <div class="title-row"><h1 class="wk-h1">Exercises</h1><button class="ghost small" data-action="new-exercise">＋ Custom exercise</button></div>
-      <input class="text-input" type="search" data-field="libq" placeholder="Search ${allExercises().length} exercises, machines or muscles…" value="${esc(ws.lib.q)}">
+      <input class="text-input" type="search" data-field="libq" aria-label="Search exercises" placeholder="Search ${allExercises().length} exercises, machines or muscles…" value="${esc(ws.lib.q)}">
       ${catChips(ws.lib.cat, 'lib-cat')}
       <div id="libList"></div>
     </div>`;
@@ -454,7 +454,7 @@ export function initWorkouts(ctx) {
   function openPicker(target) {
     ws.picker = { target, q: '', cat: 'all', added: new Set() };
     openModal(`<div class="modal-head"><h2>Add exercises</h2><button class="primary small" data-action="close-modal">Done</button></div>
-      <input class="text-input" type="search" data-field="pickq" placeholder="Search exercises, machines or muscles…" autofocus>
+      <input class="text-input" type="search" data-field="pickq" aria-label="Search exercises" placeholder="Search exercises, machines or muscles…" autofocus>
       <div id="pickChips">${catChips('all', 'pick-cat')}</div>
       <div id="pickList" class="modal-list"></div>`);
     renderPickList();
@@ -851,8 +851,15 @@ export function initWorkouts(ctx) {
   }
   pane.addEventListener('click', onClick);
   modalCard.addEventListener('click', onClick);
-  modal.addEventListener('click', (e) => { if (e.target === modal) handleAction(Object.assign(document.createElement('i'), { dataset: { action: 'close-modal' } })); });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !modal.hidden) handleAction(Object.assign(document.createElement('i'), { dataset: { action: 'close-modal' } })); });
+  // Esc or a tap on the backdrop closes the sheet the same way its Done/close button does.
+  // (The old code assigned to an element's read-only `dataset` and threw, so the sheet stayed open.)
+  function dismissModal() {
+    const target = ws.picker?.target;
+    closeModal();
+    if (target) render();
+  }
+  modal.addEventListener('click', (e) => { if (e.target === modal) dismissModal(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !modal.hidden) dismissModal(); });
   document.querySelectorAll('[data-wview]').forEach((b) => b.addEventListener('click', () => show(b.dataset.wview)));
 
   function onInput(e) {

@@ -7,6 +7,8 @@ import { db } from './db.js';
 import { api, getToken, serverHealth } from './api.js';
 import { escapeHTML as esc } from './sanitize.js';
 import { readBlobMeta, AUDIO_EXT, IMAGE_EXT, natural, guessFromName } from './audiometa.js';
+import { icon } from './icons.js';
+import { confirmSheet } from './ui.js';
 
 const $ = (s) => document.querySelector(s);
 const VIEWS = ['books', 'listen'];
@@ -41,20 +43,18 @@ function fmtLeft(s) {
 const fmtDur = (s) => { const m = Math.round(s / 60); if (m < 1) return '< 1 min'; return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m} min`; };
 const fmtSpeed = (r) => `${Number(r.toFixed(2))}×`;
 const fmtSize = (n) => (n < 1048576 ? `${Math.round(n / 1024)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(0)} MB` : `${(n / 1073741824).toFixed(1)} GB`);
-const svg = (body, extra = '') => `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"${extra}>${body}</svg>`;
-const STROKE = ' fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
-// Drawn icons, so the controls look the same everywhere (iOS draws ▶ ⏮ ⏭ as colour emoji).
+// Drawn icons from the shared set, so the controls look the same everywhere (iOS draws ▶ ⏮ ⏭ as colour emoji).
 const ICON = {
-  play: svg('<path fill="currentColor" d="M8 5.6v12.8a1 1 0 0 0 1.53.85l10.1-6.4a1 1 0 0 0 0-1.7L9.53 4.75A1 1 0 0 0 8 5.6z"/>'),
-  pause: svg('<rect fill="currentColor" x="6" y="5" width="4.2" height="14" rx="1.2"/><rect fill="currentColor" x="13.8" y="5" width="4.2" height="14" rx="1.2"/>'),
-  prev: svg('<rect fill="currentColor" x="5" y="5" width="2.4" height="14" rx="1"/><path fill="currentColor" d="M19 6.3v11.4a1 1 0 0 1-1.56.83l-8.3-5.7a1 1 0 0 1 0-1.66l8.3-5.7A1 1 0 0 1 19 6.3z"/>'),
-  next: svg('<rect fill="currentColor" x="16.6" y="5" width="2.4" height="14" rx="1"/><path fill="currentColor" d="M5 6.3v11.4a1 1 0 0 0 1.56.83l8.3-5.7a1 1 0 0 0 0-1.66l-8.3-5.7A1 1 0 0 0 5 6.3z"/>'),
-  back: svg('<path d="M4.6 13.5a7.6 7.6 0 1 0 1.9-6.6"/><path d="M5.6 3.2v4.4H10"/>', STROKE),
-  fwd: svg('<path d="M19.4 13.5a7.6 7.6 0 1 1-1.9-6.6"/><path d="M18.4 3.2v4.4H14"/>', STROKE),
-  moon: svg('<path d="M20 14.6A8.2 8.2 0 0 1 9.4 4a8.2 8.2 0 1 0 10.6 10.6z"/>', STROKE),
-  list: svg('<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1" fill="currentColor"/><circle cx="4.5" cy="12" r="1" fill="currentColor"/><circle cx="4.5" cy="18" r="1" fill="currentColor"/>', STROKE),
-  more: svg('<circle cx="5" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="19" cy="12" r="1.8" fill="currentColor"/>'),
-  left: svg('<path d="M15 5l-7 7 7 7"/>', STROKE),
+  play: icon('play'),
+  pause: icon('pause'),
+  prev: icon('prev'),
+  next: icon('next'),
+  back: icon('skip-back'),
+  fwd: icon('skip-forward'),
+  moon: icon('sleep'),
+  list: icon('list'),
+  more: icon('more'),
+  left: icon('chevron-left'),
 };
 const STOP_WORDS = new Set(['the', 'a', 'an', 'of', 'and']);
 function monogram(title) {
@@ -68,6 +68,8 @@ export function initBooks(ctx) {
   const { toast, uid, isVisible } = ctx;
   const content = $('#bkContent');
   const mini = $('#bkMini');
+  const strip = $('#nowStrip');
+  let playedThisSession = false;
   const modal = $('#bkModal');
   const modalCard = $('#bkModalCard');
   const audio = $('#bkAudio');
@@ -116,9 +118,11 @@ export function initBooks(ctx) {
   function coverHTML(b, cls = '') {
     const url = coverUrl(b);
     const h = hue(b.title + b.author);
-    return `<div class="bk-cover ${cls}" style="--h:${h}">
-      ${url ? `<img src="${esc(url)}" alt="" loading="lazy" onerror="this.remove()">` : ''}
+    const caption = cls ? '' : `<div class="bk-cover-cap" aria-hidden="true"><b>${esc(b.title)}</b>${b.author ? `<span>${esc(b.author)}</span>` : ''}</div>`;
+    return `<div class="bk-cover ${cls}${url ? '' : ' no-art'}" style="--h:${h}">
+      ${url ? `<img src="${esc(url)}" alt="" loading="lazy" onerror="this.parentElement.classList.add('no-art'); this.remove()">` : ''}
       <div class="bk-cover-fallback" aria-hidden="true">${esc(monogram(b.title))}</div>
+      ${caption}
     </div>`;
   }
 
@@ -156,6 +160,7 @@ export function initBooks(ctx) {
 
   const isStarted = (id) => { const p = prog(id); return !!p && !p.finished && (p.track > 0 || p.pos > 5); };
   const isFinished = (id) => !!prog(id)?.finished;
+  const p_finished = (b) => isFinished(b.id);
 
   /* ---------- loading ---------- */
   async function loadPi({ rescan = false, recheck = false } = {}) {
@@ -393,7 +398,7 @@ export function initBooks(ctx) {
   function finishBook() {
     if (!cur) return;
     setProgress(cur.book, { finished: true, finishedAt: Date.now(), track: 0, pos: 0 });
-    toast(`🎉 Finished “${cur.book.title}”`, 4000);
+    toast(`Finished “${cur.book.title}”`, 4000);
     render();
   }
 
@@ -430,6 +435,7 @@ export function initBooks(ctx) {
   });
   audio.addEventListener('play', () => {
     pausedAt = 0;
+    playedThisSession = true;
     // Listening again to a finished book makes it "in progress" again.
     if (cur && prog(cur.book.id)?.finished) setProgress(cur.book, { finished: false, finishedAt: null });
     refreshCards();
@@ -570,13 +576,14 @@ export function initBooks(ctx) {
   }
 
   async function removeDeviceBook(b) {
-    if (!confirm(`Remove “${b.title}” from this device? The audio files stored in this browser will be deleted.`)) return;
+    const ok = await confirmSheet({ title: `Remove “${b.title}” from this device?`, body: 'The audio files stored in this browser will be deleted. Your listening position is removed too.', confirmLabel: 'Remove book', danger: true });
+    if (!ok) return;
     if (cur?.book.id === b.id) closePlayer();
     await db.local.remove('localfiles', b.tracks.map((_, i) => `${b.id}:${i}`));
     await db.local.remove('localbooks', b.id);
     if (prog(b.id)) await db.remove('progress', b.id);
     if (coverUrls.has(b.id)) { URL.revokeObjectURL(coverUrls.get(b.id)); coverUrls.delete(b.id); }
-    toast('Removed');
+    toast(`Removed “${b.title}”`);
     await reload();
     showView('books');
   }
@@ -618,20 +625,20 @@ export function initBooks(ctx) {
     const started = isStarted(b.id);
     // Same format for every book: the percentage always, plus time left once the length is known.
     const pct = `${Math.max(1, Math.round(s.frac * 100))}%`;
-    const status = p?.finished ? '✓ Finished' : started ? (s.left != null ? `${pct} · ${fmtLeft(s.left)}` : pct) : s.total ? `New · ${fmtDur(s.total)}` : 'New';
+    const status = p?.finished ? 'Finished' : started ? (s.left != null ? `${pct} · ${fmtLeft(s.left)}` : pct) : s.total ? `New · ${fmtDur(s.total)}` : 'New';
     return { s, playing, started, status, sig: `${playing}|${started}|${status}|${s.frac.toFixed(3)}|${b.title}|${b.author}` };
   }
 
   function cardHTML(b) {
     const { s, playing, started, status, sig } = cardState(b);
-    const label = `${b.title}${b.author ? `, by ${b.author}` : ''}. ${status}${playing ? ', playing' : ''}`;
+    const label = `${b.title}${b.author ? `, by ${b.author}` : ''}. ${status}${playing ? ', playing' : ''}${b.source === 'device' ? '. Stored on this device' : ''}`;
     return `<button class="bk-card${playing ? ' playing' : ''}" data-act="open" data-id="${b.id}" data-sig="${esc(sig)}" title="${esc(b.title)}" aria-label="${esc(label)}">
       ${coverHTML(b)}
       ${started ? `<div class="bk-bar" aria-hidden="true"><i style="width:${(s.frac * 100).toFixed(1)}%"></i></div>` : ''}
       <div class="bk-card-text" aria-hidden="true">
         <div class="bk-card-title">${esc(b.title)}</div>
         <div class="bk-card-sub">${esc(b.author || '\u00a0')}</div>
-        <div class="bk-card-status">${playing ? '<span class="bk-eq"><i></i><i></i><i></i></span> ' : ''}${esc(status)}${b.source === 'device' ? ' · <span title="Stored on this device">📱</span>' : ''}</div>
+        <div class="bk-card-status">${playing ? '<span class="bk-eq"><i></i><i></i><i></i></span> ' : p_finished(b) ? icon('check', { size: 14 }) : ''}<span>${esc(status)}</span>${b.source === 'device' ? `<span class="bk-on-device" title="Stored on this device">${icon('device', { size: 14 })}</span>` : ''}</div>
       </div>
     </button>`;
   }
@@ -654,7 +661,7 @@ export function initBooks(ctx) {
     const books = allBooks();
     const cont = continuing();
     const piNote =
-      bs.piState === 'ok' ? (bs.pi.length ? '' : `<p class="small muted">Your home server is connected, but no books were found in <code>${esc(bs.piDir)}</code>. Copy audiobooks there and press ↻ Refresh.</p>`)
+      bs.piState === 'ok' ? (bs.pi.length ? '' : `<p class="small muted">Your home server is connected, but no books were found in ${bs.piDir ? `<code>${esc(bs.piDir)}</code>` : 'its audiobooks folder'}. Copy audiobooks there and press Refresh.</p>`)
       : bs.piState === 'error' ? `<p class="small danger-text">Couldn’t load the home server library: ${esc(bs.piError)}</p>`
       : bs.piState === 'offline' ? '<p class="small muted bk-offline">Your home server isn’t reachable right now, so its books can’t play. Books on this device still work.</p>' : '';
     const chip = (v, label) => `<button class="bk-chip${bs.filter === v ? ' on' : ''}" data-act="filter" data-v="${v}" aria-pressed="${bs.filter === v}">${label}</button>`;
@@ -662,8 +669,8 @@ export function initBooks(ctx) {
       <div class="title-row">
         <h1 class="wk-h1">Audiobooks</h1>
         <div class="bk-head-actions">
-          ${['ok', 'error', 'offline'].includes(bs.piState) ? '<button class="ghost small" data-act="rescan" title="Look for new books on your home server">↻ Refresh</button>' : ''}
-          <button class="primary small" data-act="add" title="Add audiobook files from this device">＋ Add</button>
+          ${['ok', 'error', 'offline'].includes(bs.piState) ? `<button class="ghost small" data-act="rescan" title="Look for new books on your home server">${icon('sync', { size: 16 })}Refresh</button>` : ''}
+          <button class="primary small" data-act="add" title="Add audiobook files from this device">${icon('plus', { size: 16 })}Add</button>
         </div>
       </div>
       ${piNote}
@@ -688,22 +695,22 @@ export function initBooks(ctx) {
 
   function emptyHTML() {
     return `<div class="bk-empty">
-      <div class="bk-empty-icon">🎧</div>
+      <div class="bk-empty-icon">${icon('books', { size: 48 })}</div>
       <h2>Your audiobook shelf is empty</h2>
       <p>Add books you own: MP3, M4B/M4A, AAC, OGG/Opus or FLAC. A folder of tracks becomes one book, and the cover and chapters are read from the files.</p>
       <div class="bk-empty-actions">
-        <button class="primary" data-act="add-files">＋ Add files</button>
-        <button class="ghost" data-act="add-folder">📁 Add a folder</button>
+        <button class="primary" data-act="add-files">${icon('plus', { size: 18 })}Add files</button>
+        <button class="ghost" data-act="add-folder">${icon('folder', { size: 18 })}Add a folder</button>
       </div>
       <p class="small muted">${bs.piState === 'none'
-        ? 'Files you add here stay in this browser. With the Raspberry Pi home server, put your books in its audiobooks folder instead and they’ll show up on every device (see docs/HOME-SERVER.md).'
-        : `On the home server, copy books into <code>${esc(bs.piDir || 'the audiobooks folder')}</code> (one folder or .m4b per book) and press ↻ Refresh.`}</p>
+        ? 'Files you add here stay in this browser. To have your books on every device, run the BetterNotes server on your Raspberry Pi, copy the books into its audiobooks folder (the <code>BN_AUDIOBOOKS</code> path in its <code>.env</code>, one folder or .m4b per book), and open the app from the Pi’s address.'
+        : `On the home server, copy books into <code>${esc(bs.piDir || 'the audiobooks folder')}</code> (one folder or .m4b per book) and press Refresh.`}</p>
     </div>`;
   }
 
   function nothingPlayingHTML() {
     return `<div class="bk-empty">
-      <div class="bk-empty-icon">🎧</div>
+      <div class="bk-empty-icon">${icon('books', { size: 48 })}</div>
       <h2>Nothing playing yet</h2>
       <p class="muted">Pick a book from your library. When you come back, it picks up where you left off.</p>
       <div class="bk-empty-actions"><button class="primary" data-act="library">Go to library</button></div>
@@ -727,7 +734,8 @@ export function initBooks(ctx) {
       </div>
       <div class="bk-seek">
         <input id="bkSlider" type="range" min="0" max="1000" step="1" value="0" aria-label="Position in chapter">
-        <div class="bk-times"><span id="bkElapsed">0:00</span><span id="bkBookLeft" class="muted"></span><span id="bkRemain">−0:00</span></div>
+        <div class="bk-times"><span id="bkElapsed">0:00</span><span id="bkRemain">−0:00</span></div>
+        <div id="bkBookLeft" class="bk-book-left muted"></div>
       </div>
       <div class="bk-controls">
         <button data-act="prev" aria-label="Previous chapter" title="Previous chapter">${ICON.prev}</button>
@@ -750,11 +758,16 @@ export function initBooks(ctx) {
       content.dataset.view = bs.view;
       content.dataset.book = bs.view === 'listen' ? cur?.book.id || '' : '';
       if (bs.view === 'books') libKey = libraryKey();
-      document.querySelectorAll('[data-bview]').forEach((b) => b.classList.toggle('active', b.dataset.bview === bs.view));
+      document.querySelectorAll('[data-bview]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.bview === bs.view);
+        if (b.dataset.bview === bs.view) b.setAttribute('aria-current', 'page');
+        else b.removeAttribute('aria-current');
+      });
       $('#bkTopTitle').textContent = bs.view === 'listen' ? 'Now playing' : 'Audiobooks';
       $('#bkTopMore').hidden = bs.view !== 'listen' || !cur;
       miniKey = '';
     }
+    stripKey = '';
     renderDynamic();
   }
 
@@ -787,12 +800,14 @@ export function initBooks(ctx) {
     const set = (id, v) => { const el = document.getElementById(id); if (el && el.textContent !== v) el.textContent = v; };
     set('bkElapsed', fmtTime(t - n.start));
     set('bkRemain', len ? `−${fmtTime((end - t) / rate)}` : '--:--');
-    const chapter = cur.nav.length > 1 ? `${n.title} · ${idx + 1} of ${cur.nav.length}` : '';
+    // "Chapter 3 of 12" when the chapter has no real name; otherwise its name and where it sits.
+    const generic = !n.title || /^(chapter|part|track|kapitel|chapitre)\s*0*\d+$/i.test(n.title.trim());
+    const chapter = cur.nav.length > 1 ? (generic ? `Chapter ${idx + 1} of ${cur.nav.length}` : `${n.title} · ${idx + 1} of ${cur.nav.length}`) : '';
     set('bkChapter', chapter);
     $('#bkChapter')?.setAttribute('aria-label', chapter ? `Chapter ${idx + 1} of ${cur.nav.length}: ${n.title}. Show chapters` : 'Chapters');
     const p = { ...prog(cur.book.id), track: cur.track, pos: t, finished: false };
     const s = stats(cur.book, p);
-    set('bkBookLeft', s.left != null ? `${Math.round(s.frac * 100)}% · ${fmtLeft(s.left / rate)}` : `${Math.round(s.frac * 100)}%`);
+    set('bkBookLeft', s.left != null ? `${fmtLeft(s.left / rate)} in book · ${Math.round(s.frac * 100)}%` : `${Math.round(s.frac * 100)}% of book`);
     setPlayButton($('#bkPlayBtn'));
     set('bkSpeedText', fmtSpeed(rate));
     $('#bkSpeedBtn')?.setAttribute('aria-label', `Playback speed ${fmtSpeed(rate)}`);
@@ -803,8 +818,33 @@ export function initBooks(ctx) {
     updatePositionState();
   }
 
+  /** The slim strip in Notes and Workouts: play/pause, skip forward, and a tap opens the player. */
+  let stripKey = '';
+  function renderStrip() {
+    const show = !!cur && !isVisible() && (!audio.paused || (playedThisSession && !isFinished(cur.book.id)));
+    if (strip.hidden !== !show) strip.hidden = !show;
+    if (!show) return;
+    const n = cur.nav[navIndex()];
+    const key = `${cur.book.id}|${cur.track}|${navIndex()}|${skipFwd()}`;
+    if (key !== stripKey) {
+      stripKey = key;
+      strip.innerHTML = `<button class="bk-mini-main" data-act="player" aria-label="Open player: ${esc(cur.book.title)}">
+          ${coverHTML(cur.book, 'tiny')}
+          <span class="bk-mini-text" aria-hidden="true"><b>${esc(cur.book.title)}</b><span class="muted">${esc(n && cur.nav.length > 1 ? n.title : cur.book.author)}</span></span>
+        </button>
+        <button class="bk-mini-btn bk-mini-play" data-act="toggle" id="npPlay"></button>
+        <button class="bk-mini-btn bk-skip" data-act="fwd" aria-label="Forward ${skipFwd()} seconds" title="Forward ${skipFwd()} seconds">${ICON.fwd}<small aria-hidden="true">${skipFwd()}</small></button>
+        <div class="bk-mini-bar" aria-hidden="true"><i id="npFill"></i></div>`;
+    }
+    setPlayButton($('#npPlay'));
+    const s = stats(cur.book, { ...prog(cur.book.id), track: cur.track, pos: position(), finished: false });
+    $('#npFill').style.width = `${(s.frac * 100).toFixed(2)}%`;
+  }
+  strip.addEventListener('click', (e) => { const el = e.target.closest('[data-act]'); if (el) act(el); });
+
   let miniKey = '';
   function renderMini() {
+    renderStrip();
     const show = !!cur && isVisible() && bs.view !== 'listen';
     mini.hidden = !show;
     if (!show) return;
@@ -832,7 +872,7 @@ export function initBooks(ctx) {
     modalCard.querySelector('.on')?.scrollIntoView({ block: 'center' });
   }
   const closeSheet = () => { modal.hidden = true; modalCard.innerHTML = ''; };
-  const sheetHead = (title) => `<div class="modal-head"><h2>${title}</h2><button class="icon-btn" data-act="close">✕</button></div>`;
+  const sheetHead = (title) => `<div class="modal-head"><h2>${title}</h2><button class="icon-btn" data-act="close" aria-label="Close" title="Close">${icon('close')}</button></div>`;
 
   function chaptersSheet() {
     const idx = navIndex();
@@ -858,10 +898,10 @@ export function initBooks(ctx) {
     openSheet(`${sheetHead(esc(b.title))}
       <p class="small muted">${b.source === 'pi' ? `On your home server: <code>${esc(b.path)}</code>` : 'Stored on this device'} · ${b.tracks.length} file${b.tracks.length === 1 ? '' : 's'} · ${fmtSize(b.size || 0)}${s.total ? ` · ${fmtTime(s.total, true)}` : ''}</p>
       <div class="bk-list">
-        <button class="bk-list-item" data-act="restart">⏪ Start from the beginning</button>
-        <button class="bk-list-item" data-act="finish">✓ Mark as finished</button>
-        ${b.source === 'device' ? '<button class="bk-list-item" data-act="edit">✎ Edit title and author</button><button class="bk-list-item danger-text" data-act="remove">🗑 Remove from this device</button>' : ''}
-        <button class="bk-list-item" data-act="stop">■ Stop and close player</button>
+        <button class="bk-list-item" data-act="restart">${icon('restart')}Start from the beginning</button>
+        <button class="bk-list-item" data-act="finish">${icon('check')}Mark as finished</button>
+        ${b.source === 'device' ? `<button class="bk-list-item" data-act="edit">${icon('edit')}Edit title and author</button><button class="bk-list-item danger-text" data-act="remove">${icon('trash')}Remove from this device</button>` : ''}
+        <button class="bk-list-item" data-act="stop">${icon('stop')}Stop and close player</button>
       </div>
       <h3 class="wk-h3">Skip buttons</h3>
       <div class="bk-skip-set">
@@ -883,10 +923,10 @@ export function initBooks(ctx) {
     openSheet(`${sheetHead('Add audiobooks')}
       <p class="small">Pick the files of one book, several <b>.m4b</b> files, or a whole folder. A folder of tracks becomes one book; sub-folders become separate books. Covers and chapters are read from the files.</p>
       <div class="bk-empty-actions">
-        <button class="primary" data-act="add-files">＋ Choose files</button>
-        <button class="ghost" data-act="add-folder">📁 Choose a folder</button>
+        <button class="primary" data-act="add-files">${icon('plus', { size: 18 })}Choose files</button>
+        <button class="ghost" data-act="add-folder">${icon('folder', { size: 18 })}Choose a folder</button>
       </div>
-      <p class="small muted">Books added here are stored in this browser on this device only.${bs.piState === 'ok' ? ` To have a book on every device, copy it to <code>${esc(bs.piDir)}</code> on your Pi instead.` : ''}</p>`);
+      <p class="small muted">Books added here are stored in this browser on this device only.${bs.piState === 'ok' ? ` To have a book on every device, copy it to ${bs.piDir ? `<code>${esc(bs.piDir)}</code>` : 'the audiobooks folder'} on your Pi instead.` : ''}</p>`);
   }
 
   /* ---------- events ---------- */
