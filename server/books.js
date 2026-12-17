@@ -1,0 +1,243 @@
+// Audiobook library: scans a folder on the Pi and streams the files (with HTTP Range support,
+// so seeking works). Folder layouts that work:
+//   Author/Book Title/01.mp3, 02.mp3 ...      (a folder of tracks = one book)
+//   Author/Book Title/CD1/..., CD2/...         (disc folders are merged into the book)
+//   Author/Book Title.m4b                       (a single file = one book)
+//   Author - Book Title/...                     (author taken from the name)
+// A cover.jpg / folder.jpg next to the files is used, otherwise the art embedded in the file.
+import fs from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { readAudioMeta, AUDIO_EXT, IMAGE_EXT, natural, guessFromName } from '../public/js/audiometa.js';
+
+const DISC_RE = /^(cd|disc|disk|part|vol(ume)?)[\s._-]*\d+/i;
+const COVER_RE = /^(cover|folder|front|album|poster)\.(jpe?g|png|webp)$/i;
+const AUDIO_MIME = {
+  '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.m4b': 'audio/mp4', '.mp4': 'audio/mp4', '.aac': 'audio/aac',
+  '.ogg': 'audio/ogg', '.oga': 'audio/ogg', '.opus': 'audio/ogg', '.flac': 'audio/flac', '.wav': 'audio/wav', '.webm': 'audio/webm',
+};
+const IMAGE_MIME = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' };
+
+export function createLibrary({ dir, cacheFile, log }) {
+  const root = path.resolve(dir);
+  let books = new Map();
+  let scannedAt = 0;
+  let scanning = null;
+  let metaCache = {};
+
+  const idFor = (rel) => crypto.createHash('sha1').update(rel).digest('hex').slice(0, 16);
+
+  async function fileMeta(abs, stat) {
+    const key = `${abs}|${stat.size}|${stat.mtimeMs}`;
+    if (metaCache[key]) return metaCache[key];
+    const fh = await fs.open(abs, 'r');
+    try {
+      const read = async (o, n) => {
+        const buf = Buffer.alloc(Math.max(0, Math.min(n, stat.size - o)));
+        if (buf.length) await fh.read(buf, 0, buf.length, o);
+        return new Uint8Array(buf.buffer, buf.byteOffset, buf.length);
+      };
+      const m = await readAudioMeta(read, stat.size);
+      const meta = { title: m.title, album: m.album, artist: m.albumArtist || m.artist || m.composer, duration: m.duration, chapters: m.chapters, hasCover: !!m.cover };
+      metaCache[key] = meta;
+      return meta;
+    } finally {
+      await fh.close();
+    }
+  }
+
+  async function listDir(abs) {
+    try {
+      return (await fs.readdir(abs, { withFileTypes: true })).filter((e) => !e.name.startsWith('.')).sort((a, b) => natural(a.name, b.name));
+    } catch {
+      return [];
+    }
+  }
+
+  async function makeBook(files, bookDir, nameForGuess) {
+    const tracks = [];
+    for (const abs of files) {
+      const stat = await fs.stat(abs);
+      tracks.push({ abs, name: path.basename(abs).replace(AUDIO_EXT, ''), size: stat.size, mtime: stat.mtimeMs, stat });
+    }
+    const first = await fileMeta(tracks[0].abs, tracks[0].stat);
+    // Chapters and exact durations are read for every file when they're cheap (MP4) or the book is one file.
+    for (const t of tracks) {
+      const meta = t === tracks[0] ? first : tracks.length <= 200 ? await fileMeta(t.abs, t.stat) : {};
+      t.duration = meta.duration || null;
+      t.chapters = meta.chapters?.length > 1 ? meta.chapters : null;
+      if (tracks.length > 1 && meta.title) t.name = meta.title;
+    }
+    const rel = path.relative(root, bookDir || files[0]);
+    const parentRel = path.relative(root, path.dirname(bookDir || files[0]));
+    const guess = guessFromName(nameForGuess);
+    const parentName = parentRel && !parentRel.startsWith('..') ? path.basename(parentRel) : '';
+    const title = (tracks.length === 1 ? first.album || first.title : first.album) || guess.title;
+    const author = first.artist || guess.author || (parentName && !DISC_RE.test(parentName) ? parentName : '');
+
+    let coverFile = null;
+    if (bookDir) {
+      const entries = (await listDir(bookDir)).filter((e) => e.isFile() && IMAGE_EXT.test(e.name));
+      coverFile = (entries.find((e) => COVER_RE.test(e.name)) || entries[0])?.name;
+      if (coverFile) coverFile = path.join(bookDir, coverFile);
+    } else {
+      // Single file: look for "<same name>.jpg" next to it.
+      const base = files[0].replace(AUDIO_EXT, '');
+      for (const ext of ['.jpg', '.jpeg', '.png', '.webp']) {
+        try { await fs.access(base + ext); coverFile = base + ext; break; } catch { /* none */ }
+      }
+    }
+    const coverSource = coverFile ? { file: coverFile } : first.hasCover ? { embedded: tracks[0].abs } : null;
+    const id = idFor(rel);
+    return {
+      id,
+      title: title || 'Untitled',
+      author: author || '',
+      path: rel,
+      addedAt: Math.min(...tracks.map((t) => t.mtime)),
+      size: tracks.reduce((s, t) => s + t.size, 0),
+      cover: !!coverSource,
+      coverSource,
+      tracks: tracks.map(({ abs, name, size, duration, chapters }) => ({ abs, name, size, duration, chapters })),
+    };
+  }
+
+  async function scanDir(abs, depth, out) {
+    const entries = await listDir(abs);
+    const audio = entries.filter((e) => e.isFile() && AUDIO_EXT.test(e.name)).map((e) => path.join(abs, e.name));
+    const dirs = entries.filter((e) => e.isDirectory());
+    const discs = dirs.filter((d) => DISC_RE.test(d.name));
+    const isRoot = abs === root;
+
+    const singles = isRoot || (audio.length > 1 && audio.every((f) => /\.m4b$/i.test(f)));
+    if (singles) {
+      for (const f of audio) out.push(await makeBook([f], null, path.basename(f)));
+    } else if (audio.length || discs.length) {
+      const files = [...audio];
+      for (const d of discs) {
+        const inner = (await listDir(path.join(abs, d.name))).filter((e) => e.isFile() && AUDIO_EXT.test(e.name));
+        files.push(...inner.map((e) => path.join(abs, d.name, e.name)));
+      }
+      if (files.length) out.push(await makeBook(files, abs, path.basename(abs)));
+    }
+    if (depth < 4) {
+      for (const d of dirs) {
+        if (!singles && (audio.length || discs.length) && DISC_RE.test(d.name)) continue;
+        await scanDir(path.join(abs, d.name), depth + 1, out);
+      }
+    }
+  }
+
+  async function scan() {
+    const t0 = Date.now();
+    try {
+      await fs.access(root);
+    } catch {
+      books = new Map();
+      scannedAt = Date.now();
+      return;
+    }
+    if (!Object.keys(metaCache).length) {
+      try { metaCache = JSON.parse(await fs.readFile(cacheFile, 'utf8')); } catch { metaCache = {}; }
+    }
+    const used = new Set();
+    const out = [];
+    await scanDir(root, 0, out);
+    const next = new Map();
+    for (const b of out) {
+      next.set(b.id, b);
+      for (const t of b.tracks) used.add(t.abs);
+    }
+    // Drop cache entries for files that no longer exist.
+    for (const k of Object.keys(metaCache)) if (!used.has(k.split('|')[0])) delete metaCache[k];
+    try {
+      await fs.writeFile(`${cacheFile}.tmp`, JSON.stringify(metaCache));
+      await fs.rename(`${cacheFile}.tmp`, cacheFile);
+    } catch (err) { log('Could not write book cache', err.message); }
+    books = next;
+    scannedAt = Date.now();
+    log(`Audiobooks: ${books.size} found in ${root} (${Date.now() - t0} ms)`);
+  }
+
+  async function ensure(force) {
+    if (scanning) return scanning;
+    if (!force && scannedAt && Date.now() - scannedAt < 60_000) return;
+    scanning = scan().finally(() => { scanning = null; });
+    return scanning;
+  }
+
+  const publicBook = (b) => ({
+    id: b.id, title: b.title, author: b.author, path: b.path, addedAt: b.addedAt, size: b.size, cover: b.cover,
+    tracks: b.tracks.map(({ name, size, duration, chapters }) => ({ name, size, duration, chapters })),
+  });
+
+  async function list(force) {
+    await ensure(force);
+    return { dir: root, books: [...books.values()].map(publicBook) };
+  }
+
+  async function find(id) {
+    await ensure(false);
+    if (!books.has(id)) await ensure(true);
+    return books.get(id);
+  }
+
+  async function cover(req, res, id, send) {
+    const b = await find(id);
+    if (!b?.coverSource) return send(res, 404, 'No cover');
+    const etag = `"c-${b.id}-${Math.round(b.addedAt).toString(36)}"`;
+    const headers = { 'cache-control': 'private, max-age=86400', etag };
+    if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); return res.end(); }
+    if (b.coverSource.file) {
+      const data = await fs.readFile(b.coverSource.file);
+      res.writeHead(200, { ...headers, 'content-type': IMAGE_MIME[path.extname(b.coverSource.file).toLowerCase()] || 'image/jpeg', 'content-length': data.length });
+      return res.end(data);
+    }
+    const abs = b.coverSource.embedded;
+    const stat = await fs.stat(abs);
+    const fh = await fs.open(abs, 'r');
+    try {
+      const read = async (o, n) => {
+        const buf = Buffer.alloc(Math.max(0, Math.min(n, stat.size - o)));
+        if (buf.length) await fh.read(buf, 0, buf.length, o);
+        return new Uint8Array(buf.buffer, buf.byteOffset, buf.length);
+      };
+      const m = await readAudioMeta(read, stat.size);
+      if (!m.cover) return send(res, 404, 'No cover');
+      res.writeHead(200, { ...headers, 'content-type': m.cover.mime, 'content-length': m.cover.data.length });
+      return res.end(Buffer.from(m.cover.data));
+    } finally {
+      await fh.close();
+    }
+  }
+
+  async function stream(req, res, id, n, send) {
+    const b = await find(id);
+    const t = b?.tracks[n];
+    if (!t) return send(res, 404, 'Not found');
+    let stat;
+    try { stat = await fs.stat(t.abs); } catch { return send(res, 404, 'Not found'); }
+    const type = AUDIO_MIME[path.extname(t.abs).toLowerCase()] || 'application/octet-stream';
+    const base = { 'content-type': type, 'accept-ranges': 'bytes', 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff' };
+    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    if (range && (range[1] || range[2])) {
+      let start = range[1] ? Number(range[1]) : stat.size - Number(range[2]);
+      let end = range[1] && range[2] ? Number(range[2]) : stat.size - 1;
+      start = Math.max(0, start);
+      end = Math.min(end, stat.size - 1);
+      if (start > end || start >= stat.size) {
+        res.writeHead(416, { ...base, 'content-range': `bytes */${stat.size}` });
+        return res.end();
+      }
+      res.writeHead(206, { ...base, 'content-range': `bytes ${start}-${end}/${stat.size}`, 'content-length': end - start + 1 });
+      if (req.method === 'HEAD') return res.end();
+      return createReadStream(t.abs, { start, end }).pipe(res);
+    }
+    res.writeHead(200, { ...base, 'content-length': stat.size });
+    if (req.method === 'HEAD') return res.end();
+    createReadStream(t.abs).pipe(res);
+  }
+
+  return { list, cover, stream, ensure };
+}

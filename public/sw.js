@@ -1,9 +1,9 @@
 // Offline support + push notifications (timer alerts, mirrored to Apple Watch on iPhone).
-const CACHE = 'betternotes-v2';
+const CACHE = 'betternotes-v3';
 const ASSETS = [
   './', './index.html', './styles.css', './icon.svg', './icon-180.png', './icon-192.png', './icon-512.png', './manifest.webmanifest',
   './js/app.js', './js/db.js', './js/sanitize.js', './js/enex.js', './js/api.js', './js/sync.js', './js/push.js',
-  './js/timer.js', './js/exercises.js', './js/workouts.js',
+  './js/timer.js', './js/exercises.js', './js/workouts.js', './js/books.js', './js/audiometa.js',
 ];
 
 self.addEventListener('install', (e) => {

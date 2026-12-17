@@ -4,13 +4,14 @@ FROM node:22-alpine
 ENV NODE_ENV=production \
     PORT=8080 \
     DATA_DIR=/data \
-    PUBLIC_DIR=/app/public
+    PUBLIC_DIR=/app/public \
+    AUDIOBOOKS_DIR=/audiobooks
 
 WORKDIR /app
 COPY server/package.json server/package-lock.json ./server/
 RUN cd server && npm ci --omit=dev && npm cache clean --force
 
-COPY server/server.js ./server/
+COPY server/*.js ./server/
 COPY public ./public
 
 # Run as the unprivileged "node" user; /data holds all notes, workouts and push keys.

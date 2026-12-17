@@ -1,11 +1,12 @@
 # BetterNotes
 
-A free, private **notes app** (Evernote-style) and **workout tracker** with a set timer. It runs
+A free, private **notes app** (Evernote-style), **workout tracker** with a set timer, and **audiobook player**. It runs
 in your browser and syncs through **your own Raspberry Pi**. There's no subscription and no third-party cloud.
 
 - 📝 **Notes**: notebooks, tags, rich text, checklists, images and attachments, search, trash, and Evernote `.enex` import
 - 🏋️ **Workouts**: 188 exercises covering the equipment typically found at a Planet Fitness, plus routines, history and stats
 - ⏱ **Set timer**: automatic rest timer, countdown, intervals (Tabata/EMOM) and stopwatch, with **Apple Watch** alerts
+- 🎧 **Audiobooks**: a cover gallery of your own books, a full player, and it picks up where you left off, even on another device
 - 🔄 **Sync** between all your devices via a small Docker container on a Raspberry Pi
 - 📱 Works offline and installs to your phone's Home Screen
 
@@ -52,6 +53,22 @@ in your browser and syncs through **your own Raspberry Pi**. There's no subscrip
   ends. iPhone mirrors it to your watch, so you feel a tap on your wrist. See
   [HOME-SERVER.md → Phase 4](docs/HOME-SERVER.md#phase-4-iphone-and-apple-watch).
 
+### Audiobooks
+- **Gallery** of covers with progress bars, "Continue listening", search, sort and filters (in progress, not started, finished)
+- **Picks up where you left off**: position, chapter and speed are saved every few seconds and on pause, and
+  sync through the Pi, so you can switch between phone and laptop. After a long pause it backs up 5 s so you don't miss a word.
+- **Player**: play/pause, skip back/forward (15/30 s by default, adjustable), previous/next chapter, a chapter list,
+  seek within the chapter, speed 0.75×–3×, and a sleep timer (minutes or end of chapter, with fade-out)
+- Lock-screen, headphone, car and Apple Watch "Now Playing" controls (Media Session), plus `Space`, `←` and `→` on a keyboard
+- **Two places for books:**
+  - **On the Pi:** put books in a folder (`BN_AUDIOBOOKS` in `.env`) and they stream to every device, seeking included.
+    A folder of tracks is one book, `.m4b` files are single books, and `CD1/CD2` folders are merged.
+    See [HOME-SERVER.md → Audiobooks](docs/HOME-SERVER.md#audiobooks).
+  - **On this device:** **＋ Add** files or a folder. They're stored in the browser (works with no server at all).
+- Covers come from `cover.jpg`/`folder.jpg` or the art embedded in the file. Titles, authors and chapters come from
+  ID3 (MP3) and MP4/M4B tags.
+- Formats: MP3, M4B/M4A/AAC, OGG/Opus, FLAC, WAV (browser support varies; MP3 and M4B are safest). DRM-protected Audible files can't be played.
+
 ## Quick start
 
 **On a Raspberry Pi (recommended):**
@@ -62,9 +79,9 @@ docker compose up -d --build
 # open http://<pi>:8080. Full guide, including HTTPS and Apple Watch: docs/HOME-SERVER.md
 ```
 
-**Without Docker (any machine with Node 20+):**
+**Without Docker (any machine with Node 22+):**
 ```bash
-cd server && npm install && npm start      # http://localhost:8080
+cd server && npm install && AUDIOBOOKS_DIR=~/audiobooks npm start      # http://localhost:8080
 ```
 
 **Static only (no sync or watch alerts):** serve the `public/` folder from any static host (e.g. GitHub Pages
@@ -90,6 +107,8 @@ public/                 The web app (no build step)
   index.html, styles.css, sw.js, manifest.webmanifest, icons
   js/app.js             Notes UI, app shell, settings
   js/workouts.js        Workout logging, routines, history, library, timer screen
+  js/books.js           Audiobook gallery and player
+  js/audiometa.js       Reads tags, covers and chapters from MP3/M4B (shared with the server)
   js/exercises.js       Exercise library and built-in routines
   js/timer.js           Timer engine (rest/countdown/intervals/stopwatch)
   js/push.js            Web Push (Apple Watch / lock-screen alerts)
@@ -97,7 +116,8 @@ public/                 The web app (no build step)
   js/db.js              IndexedDB storage + sync outbox
   js/enex.js            Evernote importer
   js/sanitize.js        HTML sanitizer
-server/server.js        Home server: static files, /api/sync, /api/push
+server/server.js        Home server: static files, /api/sync, /api/push, /api/books
+server/books.js         Audiobook folder scanner and streaming (HTTP Range)
 Dockerfile, docker-compose.yml, .env.example
 scripts/backup.sh, restore.sh
 docs/HOME-SERVER.md     Raspberry Pi plan & setup guide

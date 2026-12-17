@@ -1,8 +1,10 @@
 // Promise wrapper around IndexedDB. Data lives in the browser; every change to a synced
 // store is also recorded in an "outbox" so it can be pushed to the home server.
 const DB_NAME = 'betternotes';
-const VERSION = 2;
-export const SYNCED = ['notes', 'notebooks', 'workouts', 'routines', 'exercises'];
+const VERSION = 3;
+export const SYNCED = ['notes', 'notebooks', 'workouts', 'routines', 'exercises', 'progress'];
+// Audiobooks added from this device. Not synced: the audio stays on the device it was added on.
+const LOCAL = ['localbooks', 'localfiles'];
 
 let dbPromise;
 let stamp = 0;
@@ -15,7 +17,7 @@ function open() {
       const req = indexedDB.open(DB_NAME, VERSION);
       req.onupgradeneeded = (e) => {
         const db = req.result;
-        for (const s of SYNCED) if (!db.objectStoreNames.contains(s)) db.createObjectStore(s, { keyPath: 'id' });
+        for (const s of [...SYNCED, ...LOCAL]) if (!db.objectStoreNames.contains(s)) db.createObjectStore(s, { keyPath: 'id' });
         if (!db.objectStoreNames.contains('outbox')) {
           const outbox = db.createObjectStore('outbox', { keyPath: 'key' });
           // Upgrading from v1: queue existing notes/notebooks for the first upload.
@@ -93,6 +95,14 @@ export const db = {
       puts.forEach((p) => t.objectStore(p.store).put(p.record));
       dels.forEach((d) => t.objectStore(d.store).delete(d.id));
     });
+  },
+
+  /** Device-only stores (audiobook files): no sync. */
+  local: {
+    all: (store) => tx(store, 'readonly', (t) => t.objectStore(store).getAll()),
+    get: (store, id) => tx(store, 'readonly', (t) => t.objectStore(store).get(id)),
+    put: (store, items) => tx(store, 'readwrite', (t) => arr(items).forEach((i) => t.objectStore(store).put(i))),
+    remove: (store, ids) => tx(store, 'readwrite', (t) => arr(ids).forEach((id) => t.objectStore(store).delete(id))),
   },
 
   outbox: () => tx('outbox', 'readonly', (t) => t.objectStore('outbox').getAll()),

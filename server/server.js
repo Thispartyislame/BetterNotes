@@ -8,6 +8,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import webpush from 'web-push';
+import { createLibrary } from './books.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 8080;
@@ -17,9 +18,10 @@ const TOKEN = process.env.BN_TOKEN || '';
 const NAME = process.env.BN_NAME || 'BetterNotes';
 const VAPID_SUBJECT = process.env.VAPID_SUBJECT || 'mailto:admin@betternotes.local';
 const MAX_BODY = 200 * 1024 * 1024;
-const STORES = new Set(['notes', 'notebooks', 'workouts', 'routines', 'exercises']);
+const STORES = new Set(['notes', 'notebooks', 'workouts', 'routines', 'exercises', 'progress']);
+const BOOKS_DIR = path.resolve(process.env.AUDIOBOOKS_DIR || path.join(__dirname, 'audiobooks'));
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 
@@ -29,6 +31,7 @@ const indexFile = path.join(DATA_DIR, 'index.json');
 const pushFile = path.join(DATA_DIR, 'push.json');
 let index = { serverId: '', seq: 0, items: {} };
 let pushState = { vapid: null, subs: {} };
+const library = createLibrary({ dir: BOOKS_DIR, cacheFile: path.join(DATA_DIR, 'books-cache.json'), log });
 
 async function writeJSON(file, data) {
   const tmp = `${file}.${process.pid}.tmp`;
@@ -173,9 +176,10 @@ function readBody(req) {
   });
 }
 
-function authorized(req) {
+function authorized(req, query) {
   if (!TOKEN) return true;
-  const got = Buffer.from((req.headers.authorization || '').replace(/^Bearer\s+/i, ''));
+  // Audio and image elements can't send headers, so book files also accept ?t=<token>.
+  const got = Buffer.from((req.headers.authorization || '').replace(/^Bearer\s+/i, '') || query?.get('t') || '');
   const want = Buffer.from(TOKEN);
   return got.length === want.length && crypto.timingSafeEqual(got, want);
 }
@@ -202,15 +206,20 @@ async function serveStatic(req, res, pathname) {
 }
 
 async function handle(req, res) {
-  const { pathname } = new URL(req.url, 'http://x');
+  const { pathname, searchParams } = new URL(req.url, 'http://x');
   const apiIdx = pathname.indexOf('/api/');
   if (apiIdx === -1) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Method not allowed');
     return serveStatic(req, res, pathname);
   }
   const route = pathname.slice(apiIdx + 4); // e.g. "/sync"
-  if (route === '/health') return send(res, 200, { app: 'betternotes', name: NAME, version: VERSION, serverId: index.serverId, auth: !!TOKEN });
-  if (!authorized(req)) return send(res, 401, { error: 'unauthorized' });
+  if (route === '/health') return send(res, 200, { app: 'betternotes', name: NAME, version: VERSION, serverId: index.serverId, auth: !!TOKEN, books: true });
+  if (!authorized(req, route.startsWith('/books/') ? searchParams : null)) return send(res, 401, { error: 'unauthorized' });
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    if (route === '/books') return send(res, 200, await library.list(searchParams.has('refresh')));
+    const m = /^\/books\/([a-f0-9]{16})\/(cover|\d{1,5})$/.exec(route);
+    if (m) return m[2] === 'cover' ? library.cover(req, res, m[1], send) : library.stream(req, res, m[1], Number(m[2]), send);
+  }
   if (req.method === 'GET' && route === '/push/key') return send(res, 200, { publicKey: pushState.vapid.publicKey });
   if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
 
@@ -254,5 +263,7 @@ server.listen(PORT, () => {
   log(`BetterNotes ${VERSION} listening on :${PORT}`);
   log(`Data: ${DATA_DIR}  Public: ${PUBLIC_DIR}  Auth: ${TOKEN ? 'token required' : 'open (LAN/Tailscale only!)'}`);
   if (!existsSync(path.join(PUBLIC_DIR, 'index.html'))) log('WARNING: index.html not found in PUBLIC_DIR');
+  log(`Audiobooks folder: ${BOOKS_DIR}${existsSync(BOOKS_DIR) ? '' : ' (not found: mount your audiobooks there)'}`);
+  library.ensure(true).catch((err) => log('Audiobook scan failed', err.message));
 });
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { log('Shutting down'); server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 3000).unref(); });

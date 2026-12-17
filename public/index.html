@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>BetterNotes</title>
-  <meta name="description" content="Free, private notes and workout tracker.">
+  <meta name="description" content="Free, private notes, workout tracker and audiobook player.">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="BetterNotes">
@@ -20,8 +20,9 @@
   <aside id="sidebar">
     <div class="brand"><img src="icon.svg" alt=""> BetterNotes</div>
     <div class="mode-switch" role="tablist">
-      <button data-mode="notes" class="on">📝 Notes</button>
-      <button data-mode="workouts">🏋️ Workouts</button>
+      <button data-mode="notes" class="on"><span>📝</span>Notes</button>
+      <button data-mode="workouts"><span>🏋️</span>Workouts</button>
+      <button data-mode="books"><span>🎧</span>Books</button>
     </div>
     <div id="notesNav" class="side-section">
       <button id="newNoteBtn" class="primary new-note">＋ New note</button>
@@ -44,6 +45,12 @@
         <button class="nav-item" data-wview="history"><span>📅 History</span></button>
         <button class="nav-item" data-wview="routines"><span>📋 Routines</span></button>
         <button class="nav-item" data-wview="exercises"><span>📚 Exercises</span></button>
+      </nav>
+    </div>
+    <div id="booksNav" class="side-section">
+      <nav class="nav">
+        <button class="nav-item" data-bview="books"><span>📚 Library</span></button>
+        <button class="nav-item" data-bview="listen"><span>▶ Now playing</span></button>
       </nav>
     </div>
     <button id="syncStatus" class="sync-status" data-status="local">● This device only</button>
@@ -160,7 +167,24 @@
       <button data-wview="exercises"><span>📚</span>Exercises</button>
     </nav>
   </main>
+  <main id="booksPane">
+    <header class="wk-topbar">
+      <button id="bkMenuBtn" class="icon-btn" title="Menu">☰</button>
+      <span id="bkTopTitle">Audiobooks</span>
+    </header>
+    <div id="bkContent" class="wk-content bk-content"></div>
+    <div id="bkMini" class="bk-mini" hidden></div>
+    <nav class="wk-tabs bk-tabs">
+      <button data-bview="books"><span>📚</span>Library</button>
+      <button data-bview="listen"><span>▶</span>Now playing</button>
+    </nav>
+  </main>
 </div>
+
+<audio id="bkAudio" preload="metadata"></audio>
+<div id="bkModal" class="modal" hidden><div id="bkModalCard" class="modal-card" role="dialog" aria-modal="true"></div></div>
+<input type="file" id="bkFileInput" accept="audio/*,.m4b,.m4a,.mp3,.aac,.ogg,.opus,.flac,image/*" multiple hidden>
+<input type="file" id="bkFolderInput" webkitdirectory multiple hidden>
 
 <div id="wkModal" class="modal" hidden><div id="wkModalCard" class="modal-card" role="dialog" aria-modal="true"></div></div>
 <div id="timerBar" class="timer-bar" hidden></div>

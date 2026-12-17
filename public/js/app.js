@@ -2,6 +2,7 @@ import { db } from './db.js';
 import { initSync, onSyncStatus, syncNow, syncState } from './sync.js';
 import { getToken, setToken, serverHealth } from './api.js';
 import { initWorkouts } from './workouts.js';
+import { initBooks } from './books.js';
 import { sanitizeHTML, htmlToText, escapeHTML as esc } from './sanitize.js';
 import { parseEnex } from './enex.js';
 
@@ -30,6 +31,7 @@ const state = {
 
 let saveTimer = null;
 let workouts = null;
+let books = null;
 let dirty = false;
 let savedRange = null;
 const channel = 'BroadcastChannel' in window ? new BroadcastChannel('betternotes') : null;
@@ -1038,9 +1040,12 @@ function bindEvents() {
   // Notes / Workouts switcher
   document.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => {
     if (b.dataset.mode === 'notes') { setMode('notes'); history.replaceState(null, '', '#notes'); }
+    else if (b.dataset.mode === 'books') books.show(books.isPlaying() ? 'listen' : 'books');
     else workouts.show(store.get('bn.wview', 'workout'));
   }));
   $('#wkMenuBtn').addEventListener('click', () => setPane('sidebar'));
+  $('#bkMenuBtn').addEventListener('click', () => setPane('sidebar'));
+  document.querySelectorAll('[data-bview]').forEach((b) => b.addEventListener('click', () => books.show(b.dataset.bview)));
   window.addEventListener('hashchange', routeFromHash);
 
   // Settings
@@ -1071,24 +1076,27 @@ async function reloadFromDB() {
     else if (fresh.updatedAt !== open.updatedAt && document.activeElement !== editor && document.activeElement !== titleInput) openNote(fresh.id);
   }
   await workouts.reload();
+  await books.reload();
 }
 
 /* ---------------- Modes & routing ---------------- */
 
 function setMode(mode) {
   if (app.dataset.mode === mode) return;
-  if (mode === 'workouts') flushSave();
+  if (mode !== 'notes') flushSave();
   app.dataset.mode = mode;
   store.set('bn.mode', mode);
   document.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
   if (mode === 'notes') setPane(state.currentId && matchMedia('(max-width: 800px)').matches ? 'editor' : 'list');
   else setPane('list');
   workouts?.updateBar();
+  books?.render();
 }
 
 function routeFromHash() {
   const h = location.hash.slice(1);
   if (workouts.views.includes(h)) { store.set('bn.wview', h); workouts.show(h); }
+  else if (books.views.includes(h)) books.show(h);
   else if (h === 'notes') setMode('notes');
 }
 
@@ -1183,12 +1191,22 @@ async function init() {
   });
   await workouts.reload();
 
+  books = initBooks({
+    toast,
+    uid,
+    isVisible: () => app.dataset.mode === 'books',
+    openBooks: () => { setMode('books'); setPane('list'); },
+  });
+  await books.reload();
+  books.refreshServer();
+
   bindEvents();
   render();
   app.dataset.mode = '';
   const h = location.hash.slice(1);
-  if (workouts.views.includes(h)) routeFromHash();
+  if (workouts.views.includes(h) || books.views.includes(h)) routeFromHash();
   else if (h !== 'notes' && store.get('bn.mode', 'notes') === 'workouts') workouts.show(store.get('bn.wview', 'workout'));
+  else if (h !== 'notes' && store.get('bn.mode', 'notes') === 'books') books.show('books');
   else setMode('notes');
 
   onSyncStatus(renderSyncStatus);

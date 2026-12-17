@@ -4,3 +4,5 @@ server/data/
 data/
 .env
 backups/
+audiobooks/
+server/audiobooks/

@@ -10,6 +10,7 @@ This guide turns a Raspberry Pi into your own private cloud. It starts with Bett
                                                 │    • serves the web app                │
                                                 │    • /api/sync  (notes, workouts…)     │
                                                 │    • /api/push  (timer → phone/watch)  │
+                                                │    • /api/books (stream audiobooks)    │
                                                 │  volume: betternotes-data (JSON files) │
                                                 │  future: more containers…              │
                                                 └────────────────────────────────────────┘
@@ -64,6 +65,35 @@ Open `http://pi.local:8080` (or `http://<pi-ip>:8080`) on any device at home. Th
 
 **Access token (optional).** If `BN_TOKEN` is set in `.env`, enter the same value on each device in
 **⚙ Settings → Access token**. Use it if anyone else is on your Wi-Fi or tailnet.
+
+### Audiobooks
+
+BetterNotes includes an audiobook player (**🎧 Books**). The Pi streams books from a folder you
+choose, and your listening position syncs, so you can stop on your phone and carry on on your laptop.
+
+1. Make a folder on the Pi and copy your audiobooks into it (with `scp`, a USB stick, or a Samba share):
+   ```bash
+   mkdir -p ~/audiobooks
+   # from another computer:
+   scp -r "Some Author/Some Book" <user>@pi.local:~/audiobooks/Some\ Author/
+   ```
+2. Set the path in `.env` (`BN_AUDIOBOOKS=/home/<user>/audiobooks`), then `docker compose up -d`.
+   The folder is mounted read-only. BetterNotes never changes your files.
+3. In the app, open **🎧 Books** and press **↻ Rescan** after copying in new books (it also rescans by itself every minute or so).
+
+Folder layouts it understands:
+```
+audiobooks/
+  Author Name/
+    Book Title/            ← a folder of tracks is one book (01.mp3, 02.mp3 …)
+      cover.jpg            ← optional; otherwise the art embedded in the files is used
+    Another Book.m4b       ← a single file is one book (M4B chapters are read)
+  Author - Title/          ← "Author - Title" names work too
+    CD1/ CD2/              ← disc folders are merged into one book
+```
+Formats: MP3, M4B/M4A/AAC, OGG/Opus, FLAC, WAV. MP3 and M4B/M4A play in all modern browsers;
+OGG/Opus and FLAC support varies (older Safari versions can't play OGG).
+DRM-protected files (Audible `.aax`/`.aaxc`) can't be played. Use DRM-free copies of books you own.
 
 ## Phase 3: HTTPS and access away from home (Tailscale)
 
@@ -182,7 +212,10 @@ copy for your own apps: static files + JSON-file storage + sync + push.
 | **● Needs access token** | Enter `BN_TOKEN` from `.env` in ⚙ Settings. |
 | Alert card says "Opened over HTTPS ✗" | Use the `https://…ts.net` address, not `http://pi.local:8080`. |
 | No watch buzz | Lock the iPhone; check Watch app → Notifications → BetterNotes → Mirror iPhone Alerts; re-tap **Turn on alerts**. |
+| A book doesn't show up | Check it's inside `BN_AUDIOBOOKS`, press ↻ Rescan, and look for `Audiobooks: N found` in `docker compose logs`. |
+| Book shows but won't play | The browser may not support the format (see Audiobooks above). Convert it to MP3 or M4B. |
 | Container keeps restarting | `docker compose logs betternotes`. |
 | Start over with empty server data | `docker compose down -v` (deletes the volume! back up first). Devices re-upload their local data on next sync. |
 
-Server settings (environment variables): `PORT`, `DATA_DIR`, `BN_TOKEN`, `BN_NAME`, `VAPID_SUBJECT`, `TZ`.
+Server settings (environment variables): `PORT`, `DATA_DIR`, `AUDIOBOOKS_DIR`, `BN_TOKEN`, `BN_NAME`, `VAPID_SUBJECT`, `TZ`.
+In Docker, set `BN_AUDIOBOOKS` in `.env` (the folder on the Pi); it's mounted at `AUDIOBOOKS_DIR=/audiobooks` inside the container.

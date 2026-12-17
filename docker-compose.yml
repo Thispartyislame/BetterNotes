@@ -20,6 +20,8 @@ services:
       TZ: ${TZ:-America/New_York}
     volumes:
       - betternotes-data:/data
+      # Your audiobooks folder on the Pi, read-only. One folder (or one .m4b) per book.
+      - ${BN_AUDIOBOOKS:-./audiobooks}:/audiobooks:ro
     logging:
       driver: json-file
       options:
