@@ -12,7 +12,7 @@ const $ = (s) => document.querySelector(s);
 const VIEWS = ['books', 'listen'];
 const SPEEDS = [0.75, 0.9, 1, 1.1, 1.2, 1.25, 1.3, 1.4, 1.5, 1.75, 2, 2.25, 2.5, 3];
 const SLEEP = [5, 10, 15, 30, 45, 60, 90];
-const DISC_RE = /^(cd|disc|disk|part|vol(ume)?)[\s._-]*\d+/i;
+const DISC_RE = /^(cd|disc|disk)[\s._-]*\d+/i; // matches server/books.js
 const COVER_RE = /^(cover|folder|front|album|poster)\./i;
 const SAVE_EVERY = 10_000;
 const AUTO_REWIND_AFTER = 5 * 60_000; // paused longer than this: back up a few seconds on resume
@@ -35,12 +35,33 @@ export function fmtTime(s, forceHours = false) {
 function fmtLeft(s) {
   if (!Number.isFinite(s)) return '';
   const m = Math.round(s / 60);
-  if (m < 1) return 'less than a minute left';
+  if (m < 1) return '< 1 min left';
   return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m left` : `${m} min left`;
 }
 const fmtDur = (s) => { const m = Math.round(s / 60); return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m} min`; };
 const fmtSpeed = (r) => `${Number(r.toFixed(2))}×`;
 const fmtSize = (n) => (n < 1048576 ? `${Math.round(n / 1024)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(0)} MB` : `${(n / 1073741824).toFixed(1)} GB`);
+const svg = (body, extra = '') => `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"${extra}>${body}</svg>`;
+const STROKE = ' fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
+// Drawn icons, so the controls look the same everywhere (iOS draws ▶ ⏮ ⏭ as colour emoji).
+const ICON = {
+  play: svg('<path fill="currentColor" d="M8 5.6v12.8a1 1 0 0 0 1.53.85l10.1-6.4a1 1 0 0 0 0-1.7L9.53 4.75A1 1 0 0 0 8 5.6z"/>'),
+  pause: svg('<rect fill="currentColor" x="6" y="5" width="4.2" height="14" rx="1.2"/><rect fill="currentColor" x="13.8" y="5" width="4.2" height="14" rx="1.2"/>'),
+  prev: svg('<rect fill="currentColor" x="5" y="5" width="2.4" height="14" rx="1"/><path fill="currentColor" d="M19 6.3v11.4a1 1 0 0 1-1.56.83l-8.3-5.7a1 1 0 0 1 0-1.66l8.3-5.7A1 1 0 0 1 19 6.3z"/>'),
+  next: svg('<rect fill="currentColor" x="16.6" y="5" width="2.4" height="14" rx="1"/><path fill="currentColor" d="M5 6.3v11.4a1 1 0 0 0 1.56.83l8.3-5.7a1 1 0 0 0 0-1.66l-8.3-5.7A1 1 0 0 0 5 6.3z"/>'),
+  back: svg('<path d="M4.6 13.5a7.6 7.6 0 1 0 1.9-6.6"/><path d="M5.6 3.2v4.4H10"/>', STROKE),
+  fwd: svg('<path d="M19.4 13.5a7.6 7.6 0 1 1-1.9-6.6"/><path d="M18.4 3.2v4.4H14"/>', STROKE),
+  moon: svg('<path d="M20 14.6A8.2 8.2 0 0 1 9.4 4a8.2 8.2 0 1 0 10.6 10.6z"/>', STROKE),
+  list: svg('<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1" fill="currentColor"/><circle cx="4.5" cy="12" r="1" fill="currentColor"/><circle cx="4.5" cy="18" r="1" fill="currentColor"/>', STROKE),
+  more: svg('<circle cx="5" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="19" cy="12" r="1.8" fill="currentColor"/>'),
+  left: svg('<path d="M15 5l-7 7 7 7"/>', STROKE),
+};
+const STOP_WORDS = new Set(['the', 'a', 'an', 'of', 'and']);
+function monogram(title) {
+  const words = (title || '?').split(/\s+/).filter((w) => /\w/.test(w));
+  const main = words.filter((w) => !STOP_WORDS.has(w.toLowerCase()));
+  return ((main.length ? main : words).slice(0, 2).map((w) => w.match(/[\p{L}\p{N}]/u)?.[0] || '').join('') || '?').toUpperCase();
+}
 const hue = (s) => [...s].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
 
 export function initBooks(ctx) {
@@ -60,7 +81,7 @@ export function initBooks(ctx) {
     device: [],
     progress: new Map(),
     filter: ls.get('bn.bookFilter', 'all'),
-    sort: ls.get('bn.bookSort', 'played'),
+    sort: ls.get('bn.bookSort', 'title'), // "Continue listening" already shows recent books
     q: '',
   };
   const coverUrls = new Map(); // device book id -> object URL
@@ -71,6 +92,9 @@ export function initBooks(ctx) {
   let lastLocalSave = 0;
   let pausedAt = 0;
   let sleep = null; // { until } or { chapter: true }
+  let fading = false;
+  const FADE_STEPS = 20;
+  const FADE_MS = 150; // 3 s fade
   let sleepTick = null;
   let busy = false;
 
@@ -94,7 +118,7 @@ export function initBooks(ctx) {
     const h = hue(b.title + b.author);
     return `<div class="bk-cover ${cls}" style="--h:${h}">
       ${url ? `<img src="${esc(url)}" alt="" loading="lazy" onerror="this.remove()">` : ''}
-      <div class="bk-cover-fallback"><b>${esc(b.title)}</b>${b.author ? `<span>${esc(b.author)}</span>` : ''}</div>
+      <div class="bk-cover-fallback" aria-hidden="true">${esc(monogram(b.title))}</div>
     </div>`;
   }
 
@@ -134,15 +158,15 @@ export function initBooks(ctx) {
   const isFinished = (id) => !!prog(id)?.finished;
 
   /* ---------- loading ---------- */
-  async function loadPi(force = false) {
-    const health = await serverHealth(force);
+  async function loadPi({ rescan = false, recheck = false } = {}) {
+    const health = await serverHealth(rescan || recheck);
     if (!health || !health.books) {
-      bs.piState = 'none';
-      bs.pi = [];
+      // Unreachable (away from home, Pi rebooting): keep showing the books we know about.
+      bs.piState = bs.pi.length ? 'offline' : 'none';
       return;
     }
     try {
-      const res = await api(`api/books${force ? '?refresh=1' : ''}`);
+      const res = await api(`api/books${rescan ? '?refresh=1' : ''}`);
       bs.pi = res.books.map((b) => ({ ...b, source: 'pi' }));
       bs.piDir = res.dir;
       bs.piState = 'ok';
@@ -158,23 +182,42 @@ export function initBooks(ctx) {
     const [progress, device] = await Promise.all([db.all('progress'), db.local.all('localbooks')]);
     bs.progress = new Map(progress.map((p) => [p.id, p]));
     bs.device = device.map((b) => ({ ...b, source: 'device' }));
-    if (pi) await loadPi(pi === 'force');
-    // Another device moved on while we sit paused: follow it.
-    if (cur && audio.paused) {
+    if (pi) await loadPi(pi === 'force' ? { rescan: true } : {});
+    // Another device moved on while we sit paused: follow it. Only for saves newer than our
+    // own last one, and never while a track is still loading.
+    if (cur && audio.paused && pendingSeek == null) {
       const p = prog(cur.book.id);
-      if (p && p.updatedAt > lastLocalSave + 1000 && (p.track !== cur.track || Math.abs((p.pos || 0) - audio.currentTime) > 2)) {
+      if (p && !p.finished && p.updatedAt > lastLocalSave + 1000 && (p.track !== cur.track || Math.abs((p.pos || 0) - audio.currentTime) > 2)) {
+        lastLocalSave = p.updatedAt;
         if (p.track !== cur.track) await loadTrack(p.track, p.pos, false);
         else audio.currentTime = p.pos || 0;
       }
     }
-    if (!cur) restoreLast();
-    render();
+    if (!cur) await restoreLast();
+    update();
   }
 
-  function restoreLast() {
-    const id = ls.get('bn.bookLast');
-    const b = id && bookById(id);
-    if (b) open(b, { play: false, show: false });
+  /** Re-render only what changed, so syncs from another device don't reset search, scroll or a drag. */
+  let libKey = '';
+  function update() {
+    if (!isVisible()) return renderDynamic();
+    const key = libraryKey();
+    const typing = document.activeElement?.id === 'bkSearch';
+    if (content.dataset.view !== bs.view || (bs.view === 'books' && key !== libKey && !typing)) return render();
+    if (bs.view === 'listen' && content.dataset.book !== (cur?.book.id || '')) return render();
+    refreshCards();
+    renderDynamic();
+  }
+  const libraryKey = () => JSON.stringify([bs.piState, bs.filter, bs.sort, allBooks().map((b) => `${b.id}:${b.title}:${b.author}`), continuing().map((b) => b.id), filtered().map((b) => b.id)]);
+
+  /** Restore the last book: this device's, or else the one most recently played on any device. */
+  async function restoreLast() {
+    let b = bookById(ls.get('bn.bookLast'));
+    if (!b) {
+      const recent = [...bs.progress.values()].filter((p) => !p.finished && p.lastPlayedAt && bookById(p.id)).sort((x, y) => y.lastPlayedAt - x.lastPlayedAt)[0];
+      b = recent && bookById(recent.id);
+    }
+    if (b) await open(b, { play: false, show: false });
   }
 
   /* ---------- playback ---------- */
@@ -195,7 +238,10 @@ export function initBooks(ctx) {
     try {
       audio.src = await srcFor(cur.book, i);
     } catch (err) {
+      // pendingSeek stays set, so the next press of Play retries from the same spot.
+      audio.removeAttribute('src');
       toast(err.message, 4000);
+      renderDynamic();
       return;
     }
     audio.defaultPlaybackRate = audio.playbackRate = prog(cur.book.id)?.speed || 1;
@@ -215,6 +261,8 @@ export function initBooks(ctx) {
     if (cur) saveProgress(true);
     const p = prog(b.id);
     cur = { book: b, track: 0, nav: buildNav(b) };
+    // What we're restoring counts as already seen, so it isn't mistaken for another device's update.
+    lastLocalSave = Math.max(lastLocalSave, p?.updatedAt || 0);
     ls.set('bn.bookLast', b.id);
     let pos = p && !p.finished ? p.pos || 0 : 0;
     const track = p && !p.finished ? p.track || 0 : 0;
@@ -232,7 +280,8 @@ export function initBooks(ctx) {
 
   function togglePlay() {
     if (!cur) return;
-    if (!audio.src) return loadTrack(cur.track, prog(cur.book.id)?.pos || 0, true);
+    // Nothing loaded yet, or the last load failed (e.g. home server was unreachable): try again.
+    if (!audio.getAttribute('src') || audio.error) return loadTrack(cur.track, position(), true);
     if (audio.paused) playNow();
     else audio.pause();
   }
@@ -296,17 +345,28 @@ export function initBooks(ctx) {
     renderDynamic();
     toast(sleep ? `Sleep timer: ${v === 'chapter' ? 'end of chapter' : `${v} min`}` : 'Sleep timer off');
   }
-  function sleepNow() {
+  /** Fade out over 3 s instead of cutting off mid-word. With `at`, stop exactly at that time. */
+  function sleepNow(at = null) {
     clearInterval(sleepTick);
     sleep = null;
-    // Fade out over a few seconds instead of cutting off mid-word.
+    if (fading) return;
+    fading = true;
     const start = audio.volume;
     let n = 0;
     const fade = setInterval(() => {
       n += 1;
-      audio.volume = Math.max(0, start * (1 - n / 20));
-      if (n >= 20) { clearInterval(fade); audio.pause(); audio.volume = start; renderDynamic(); }
-    }, 150);
+      audio.volume = Math.max(0, start * (1 - n / FADE_STEPS));
+      const done = n >= FADE_STEPS || (at != null && audio.currentTime >= at - 0.05) || audio.paused;
+      if (done) {
+        clearInterval(fade);
+        audio.pause();
+        if (at != null && audio.currentTime > at && pendingSeek == null) audio.currentTime = at;
+        audio.volume = start;
+        fading = false;
+        saveProgress(true);
+        renderDynamic();
+      }
+    }, FADE_MS);
   }
 
   /* ---------- progress ---------- */
@@ -320,11 +380,14 @@ export function initBooks(ctx) {
   }
 
   function saveProgress(force = false) {
-    if (!cur || pendingSeek != null) return;
+    if (!cur) return;
     const now = Date.now();
     if (!force && now - lastSave < SAVE_EVERY) return;
+    const p = prog(cur.book.id);
+    const pos = Math.round(position() * 10) / 10; // the intended spot while a track is still loading
+    if (!audio.getAttribute('src') && p && p.track === cur.track && Math.abs((p.pos || 0) - pos) < 0.5) return; // nothing new
     lastSave = now;
-    setProgress(cur.book, { track: cur.track, pos: Math.round(audio.currentTime * 10) / 10, lastPlayedAt: now, startedAt: prog(cur.book.id)?.startedAt || now });
+    setProgress(cur.book, { track: cur.track, pos, lastPlayedAt: now, startedAt: p?.startedAt || now });
   }
 
   function finishBook() {
@@ -356,25 +419,36 @@ export function initBooks(ctx) {
   let raf = 0;
   audio.addEventListener('timeupdate', () => {
     if (!raf) raf = requestAnimationFrame(() => { raf = 0; renderDynamic(); });
-    if (sleep?.chapter && cur) {
+    if (sleep?.chapter && cur && !fading) {
       const n = cur.nav[navIndex()];
       const end = n?.end ?? audio.duration;
-      if (end && audio.currentTime >= end - 0.3) sleepNow();
+      // Start the fade early enough that it finishes on the chapter boundary.
+      const lead = (FADE_STEPS * FADE_MS) / 1000 * (audio.playbackRate || 1);
+      if (end && audio.currentTime >= end - lead) sleepNow(end);
     }
     if (!audio.paused) saveProgress();
   });
-  audio.addEventListener('play', () => { pausedAt = 0; renderDynamic(); updateMediaSession(); });
-  audio.addEventListener('pause', () => { pausedAt = Date.now(); saveProgress(true); renderDynamic(); updateMediaSession(); });
+  audio.addEventListener('play', () => {
+    pausedAt = 0;
+    // Listening again to a finished book makes it "in progress" again.
+    if (cur && prog(cur.book.id)?.finished) setProgress(cur.book, { finished: false, finishedAt: null });
+    refreshCards();
+    renderDynamic();
+    updateMediaSession();
+  });
+  audio.addEventListener('pause', () => { pausedAt = Date.now(); saveProgress(true); refreshCards(); renderDynamic(); updateMediaSession(); });
   audio.addEventListener('seeked', () => saveProgress(true));
   audio.addEventListener('ratechange', renderDynamic);
   audio.addEventListener('ended', () => {
     if (!cur) return;
-    if (sleep?.chapter) { sleep = null; }
-    if (cur.track < cur.book.tracks.length - 1) loadTrack(cur.track + 1, 0, !sleep?.chapter);
+    // If a sleep timer is stopping at this point, line up the next part but don't play it.
+    const stopHere = !!sleep?.chapter || fading;
+    if (sleep?.chapter) sleep = null;
+    if (cur.track < cur.book.tracks.length - 1) loadTrack(cur.track + 1, 0, !stopHere);
     else finishBook();
   });
   audio.addEventListener('error', () => {
-    if (!cur || !audio.src) return;
+    if (!cur || !audio.getAttribute('src')) return;
     const code = audio.error?.code;
     toast(code === 4 ? 'This browser can’t play this file format.' : 'Couldn’t load the audio. Is your home server reachable?', 5000);
     renderDynamic();
@@ -473,8 +547,15 @@ export function initBooks(ctx) {
           cover,
           tracks,
         };
-        for (const [i, f] of g.files.entries()) await db.local.put('localfiles', { id: `${id}:${i}`, blob: f });
-        await db.local.put('localbooks', book);
+        let stored = 0;
+        try {
+          for (const [i, f] of g.files.entries()) { await db.local.put('localfiles', { id: `${id}:${i}`, blob: f }); stored = i + 1; }
+          await db.local.put('localbooks', book);
+        } catch (err) {
+          // Don't leave orphaned audio taking up space when a book only partly fits.
+          await db.local.remove('localfiles', g.files.slice(0, Math.max(stored, 1)).map((_, i) => `${id}:${i}`)).catch(() => {});
+          throw err;
+        }
         added += 1;
       }
       toast(`Added ${added} book${added === 1 ? '' : 's'} to this device.`);
@@ -530,15 +611,22 @@ export function initBooks(ctx) {
     return list.sort(by[bs.sort] || by.played);
   }
 
-  function cardHTML(b) {
+  function cardState(b) {
     const s = stats(b);
     const p = prog(b.id);
     const playing = cur?.book.id === b.id && !audio.paused;
-    const status = p?.finished ? '✓ Finished' : isStarted(b.id) ? (s.left != null ? fmtLeft(s.left) : `${Math.round(s.frac * 100)}%`) : s.total ? fmtDur(s.total) : 'New';
-    return `<button class="bk-card${playing ? ' playing' : ''}" data-act="open" data-id="${b.id}" title="${esc(b.title)}">
+    const started = isStarted(b.id);
+    const status = p?.finished ? '✓ Finished' : started ? (s.left != null ? fmtLeft(s.left) : `${Math.round(s.frac * 100)}%`) : s.total ? fmtDur(s.total) : 'New';
+    return { s, playing, started, status, sig: `${playing}|${started}|${status}|${s.frac.toFixed(3)}|${b.title}|${b.author}` };
+  }
+
+  function cardHTML(b) {
+    const { s, playing, started, status, sig } = cardState(b);
+    const label = `${b.title}${b.author ? `, by ${b.author}` : ''}. ${status}${playing ? ', playing' : ''}`;
+    return `<button class="bk-card${playing ? ' playing' : ''}" data-act="open" data-id="${b.id}" data-sig="${esc(sig)}" title="${esc(b.title)}" aria-label="${esc(label)}">
       ${coverHTML(b)}
-      ${isStarted(b.id) ? `<div class="bk-bar"><i style="width:${(s.frac * 100).toFixed(1)}%"></i></div>` : ''}
-      <div class="bk-card-text">
+      ${started ? `<div class="bk-bar" aria-hidden="true"><i style="width:${(s.frac * 100).toFixed(1)}%"></i></div>` : ''}
+      <div class="bk-card-text" aria-hidden="true">
         <div class="bk-card-title">${esc(b.title)}</div>
         <div class="bk-card-sub">${esc(b.author || '\u00a0')}</div>
         <div class="bk-card-status">${playing ? '<span class="bk-eq"><i></i><i></i><i></i></span> ' : ''}${esc(status)}${b.source === 'device' ? ' · <span title="Stored on this device">📱</span>' : ''}</div>
@@ -546,31 +634,46 @@ export function initBooks(ctx) {
     </button>`;
   }
 
+  /** Update cards whose progress or playing state changed, without rebuilding the page. */
+  function refreshCards() {
+    if (!isVisible() || bs.view !== 'books') return;
+    content.querySelectorAll('.bk-card[data-id]').forEach((el) => {
+      const b = bookById(el.dataset.id);
+      if (!b || el.dataset.sig === cardState(b).sig) return;
+      const focused = document.activeElement === el;
+      el.outerHTML = cardHTML(b);
+      if (focused) content.querySelector(`.bk-card[data-id="${b.id}"]`)?.focus();
+    });
+  }
+
+  const continuing = () => allBooks().filter((b) => isStarted(b.id)).sort((a, b) => (prog(b.id).lastPlayedAt || 0) - (prog(a.id).lastPlayedAt || 0)).slice(0, 8);
+
   function libraryHTML() {
     const books = allBooks();
-    const continuing = allBooks().filter((b) => isStarted(b.id)).sort((a, b) => (prog(b.id).lastPlayedAt || 0) - (prog(a.id).lastPlayedAt || 0)).slice(0, 8);
+    const cont = continuing();
     const piNote =
-      bs.piState === 'ok' ? (bs.pi.length ? '' : `<p class="small muted">Your home server is connected, but no books were found in <code>${esc(bs.piDir)}</code>. Copy audiobooks there and press ↻.</p>`)
-      : bs.piState === 'error' ? `<p class="small danger-text">Couldn’t load the home server library: ${esc(bs.piError)}</p>` : '';
-    const chip = (v, label) => `<button class="bk-chip${bs.filter === v ? ' on' : ''}" data-act="filter" data-v="${v}">${label}</button>`;
+      bs.piState === 'ok' ? (bs.pi.length ? '' : `<p class="small muted">Your home server is connected, but no books were found in <code>${esc(bs.piDir)}</code>. Copy audiobooks there and press ↻ Refresh.</p>`)
+      : bs.piState === 'error' ? `<p class="small danger-text">Couldn’t load the home server library: ${esc(bs.piError)}</p>`
+      : bs.piState === 'offline' ? '<p class="small muted bk-offline">Your home server isn’t reachable right now, so its books can’t play. Books on this device still work.</p>' : '';
+    const chip = (v, label) => `<button class="bk-chip${bs.filter === v ? ' on' : ''}" data-act="filter" data-v="${v}" aria-pressed="${bs.filter === v}">${label}</button>`;
     return `<div class="wk-page bk-page">
       <div class="title-row">
         <h1 class="wk-h1">Audiobooks</h1>
         <div class="bk-head-actions">
-          ${bs.piState === 'ok' || bs.piState === 'error' ? '<button class="ghost small" data-act="rescan" title="Look for new books on your home server">↻ Rescan</button>' : ''}
+          ${['ok', 'error', 'offline'].includes(bs.piState) ? '<button class="ghost small" data-act="rescan" title="Look for new books on your home server">↻ Refresh</button>' : ''}
           <button class="primary small" data-act="add" title="Add audiobook files from this device">＋ Add</button>
         </div>
       </div>
       ${piNote}
       ${!books.length ? emptyHTML() : `
-        ${continuing.length && bs.filter === 'all' ? `<div id="bkContinue"${bs.q ? ' hidden' : ''}><h2 class="wk-h2">Continue listening</h2><div class="bk-row">${continuing.map(cardHTML).join('')}</div></div>` : ''}
+        ${cont.length && bs.filter === 'all' ? `<div id="bkContinue"${bs.q ? ' hidden' : ''}><h2 class="wk-h2">Continue listening</h2><div class="bk-row">${cont.map(cardHTML).join('')}</div></div>` : ''}
         <div class="bk-tools">
-          <input id="bkSearch" class="text-input" type="search" placeholder="Search title or author" value="${esc(bs.q)}" autocomplete="off">
-          <select id="bkSort" class="text-input" title="Sort">
-            ${[['played', 'Recently played'], ['added', 'Recently added'], ['title', 'Title'], ['author', 'Author']].map(([v, l]) => `<option value="${v}"${bs.sort === v ? ' selected' : ''}>${l}</option>`).join('')}
+          <input id="bkSearch" class="text-input" type="search" placeholder="Search title or author" aria-label="Search title or author" value="${esc(bs.q)}" autocomplete="off">
+          <select id="bkSort" class="text-input" aria-label="Sort books">
+            ${[['title', 'Title'], ['author', 'Author'], ['played', 'Recently played'], ['added', 'Recently added']].map(([v, l]) => `<option value="${v}"${bs.sort === v ? ' selected' : ''}>${l}</option>`).join('')}
           </select>
         </div>
-        <div class="bk-chips">${chip('all', 'All')}${chip('listening', 'In progress')}${chip('new', 'Not started')}${chip('finished', 'Finished')}${bs.device.length && bs.pi.length ? chip('device', 'On this device') : ''}</div>
+        <div class="bk-chips" role="group" aria-label="Show">${chip('all', 'All')}${chip('listening', 'In progress')}${chip('new', 'Not started')}${chip('finished', 'Finished')}${bs.device.length && bs.pi.length ? chip('device', 'On this device') : ''}</div>
         <div id="bkResults">${resultsHTML()}</div>
       `}
     </div>`;
@@ -592,42 +695,49 @@ export function initBooks(ctx) {
       </div>
       <p class="small muted">${bs.piState === 'none'
         ? 'Files you add here stay in this browser. With the Raspberry Pi home server, put your books in its audiobooks folder instead and they’ll show up on every device (see docs/HOME-SERVER.md).'
-        : `On the home server, copy books into <code>${esc(bs.piDir || 'the audiobooks folder')}</code> (one folder or .m4b per book) and press ↻ Rescan.`}</p>
+        : `On the home server, copy books into <code>${esc(bs.piDir || 'the audiobooks folder')}</code> (one folder or .m4b per book) and press ↻ Refresh.`}</p>
+    </div>`;
+  }
+
+  function nothingPlayingHTML() {
+    return `<div class="bk-empty">
+      <div class="bk-empty-icon">🎧</div>
+      <h2>Nothing playing yet</h2>
+      <p class="muted">Pick a book from your library. When you come back, it picks up where you left off.</p>
+      <div class="bk-empty-actions"><button class="primary" data-act="library">Go to library</button></div>
     </div>`;
   }
 
   function playerHTML() {
-    if (!cur) return `<div class="wk-page"><p class="muted center">Nothing playing. <button class="ghost small" data-act="library">Go to library</button></p></div>`;
+    if (!cur) return nothingPlayingHTML();
     const b = cur.book;
     return `<div class="bk-player">
       <div class="bk-player-top">
-        <button class="icon-btn" data-act="library" title="Library">← Library</button>
+        <button class="bk-top-btn" data-act="library" aria-label="Back to library">${ICON.left}<span>Library</span></button>
         <span class="spacer"></span>
-        <div class="menu-wrap">
-          <button class="icon-btn" data-act="more" title="More">⋯</button>
-        </div>
+        <button class="bk-top-btn" data-act="more" aria-label="More options" title="More options">${ICON.more}</button>
       </div>
       ${coverHTML(b, 'big')}
       <div class="bk-meta">
         <h1 class="bk-title">${esc(b.title)}</h1>
         <div class="muted">${esc(b.author)}</div>
-        <button class="bk-chapter" data-act="chapters" id="bkChapter" title="Chapters"></button>
+        <button class="bk-chapter" data-act="chapters" id="bkChapter" aria-label="Chapters"></button>
       </div>
       <div class="bk-seek">
         <input id="bkSlider" type="range" min="0" max="1000" step="1" value="0" aria-label="Position in chapter">
-        <div class="bk-times"><span id="bkElapsed">0:00</span><span id="bkBookLeft" class="muted"></span><span id="bkRemain">-0:00</span></div>
+        <div class="bk-times"><span id="bkElapsed">0:00</span><span id="bkBookLeft" class="muted"></span><span id="bkRemain">−0:00</span></div>
       </div>
       <div class="bk-controls">
-        <button data-act="prev" title="Previous chapter">⏮</button>
-        <button data-act="back" class="bk-skip" title="Back ${skipBack()} seconds"><span>↺</span><small>${skipBack()}</small></button>
-        <button data-act="toggle" class="bk-play" id="bkPlayBtn" title="Play">▶</button>
-        <button data-act="fwd" class="bk-skip" title="Forward ${skipFwd()} seconds"><span>↻</span><small>${skipFwd()}</small></button>
-        <button data-act="next" title="Next chapter">⏭</button>
+        <button data-act="prev" aria-label="Previous chapter" title="Previous chapter">${ICON.prev}</button>
+        <button data-act="back" class="bk-skip" aria-label="Back ${skipBack()} seconds" title="Back ${skipBack()} seconds">${ICON.back}<small aria-hidden="true">${skipBack()}</small></button>
+        <button data-act="toggle" class="bk-play" id="bkPlayBtn" aria-label="Play" title="Play">${ICON.play}</button>
+        <button data-act="fwd" class="bk-skip" aria-label="Forward ${skipFwd()} seconds" title="Forward ${skipFwd()} seconds">${ICON.fwd}<small aria-hidden="true">${skipFwd()}</small></button>
+        <button data-act="next" aria-label="Next chapter" title="Next chapter">${ICON.next}</button>
       </div>
       <div class="bk-extras">
-        <button data-act="speed" id="bkSpeedBtn" title="Playback speed">1×</button>
-        <button data-act="sleep" id="bkSleepBtn" title="Sleep timer">🌙 Sleep</button>
-        <button data-act="chapters" title="Chapters">☰ Chapters</button>
+        <button data-act="speed" id="bkSpeedBtn" aria-label="Playback speed 1×"><span id="bkSpeedText">1×</span></button>
+        <button data-act="sleep" id="bkSleepBtn" aria-label="Sleep timer">${ICON.moon}<span id="bkSleepText">Sleep</span></button>
+        <button data-act="chapters" aria-label="Chapters">${ICON.list}<span>Chapters</span></button>
       </div>
     </div>`;
   }
@@ -636,10 +746,25 @@ export function initBooks(ctx) {
     if (isVisible()) {
       content.innerHTML = bs.view === 'listen' ? playerHTML() : libraryHTML();
       content.dataset.view = bs.view;
+      content.dataset.book = bs.view === 'listen' ? cur?.book.id || '' : '';
+      if (bs.view === 'books') libKey = libraryKey();
       document.querySelectorAll('[data-bview]').forEach((b) => b.classList.toggle('active', b.dataset.bview === bs.view));
       $('#bkTopTitle').textContent = bs.view === 'listen' ? 'Now playing' : 'Audiobooks';
+      $('#bkTopMore').hidden = bs.view !== 'listen' || !cur;
+      miniKey = '';
     }
     renderDynamic();
+  }
+
+  /** Swap a play/pause button's icon and label to match the player. */
+  function setPlayButton(btn) {
+    if (!btn) return;
+    const state = audio.paused ? 'paused' : 'playing';
+    if (btn.dataset.state === state) return;
+    btn.dataset.state = state;
+    btn.innerHTML = audio.paused ? ICON.play : ICON.pause;
+    btn.setAttribute('aria-label', audio.paused ? 'Play' : 'Pause');
+    btn.title = audio.paused ? 'Play' : 'Pause';
   }
 
   function renderDynamic() {
@@ -652,20 +777,26 @@ export function initBooks(ctx) {
     const end = n.end ?? (Number.isFinite(audio.duration) ? audio.duration : null);
     const len = end != null ? Math.max(0.1, end - n.start) : null;
     const slider = $('#bkSlider');
-    if (slider && !slider.dragging) slider.value = len ? String(Math.round(((t - n.start) / len) * 1000)) : '0';
-    slider?.style.setProperty('--fill', `${len ? Math.min(100, ((t - n.start) / len) * 100) : 0}%`);
-    const set = (id, v) => { const el = document.getElementById(id); if (el && el.textContent !== v) el.textContent = v; };
     const rate = audio.playbackRate || 1;
+    if (slider && !slider.dragging) {
+      slider.value = len ? String(Math.round(((t - n.start) / len) * 1000)) : '0';
+      slider.setAttribute('aria-valuetext', `${fmtTime(t - n.start)} of ${len ? fmtTime(len) : 'unknown length'}${cur.nav.length > 1 ? `, ${n.title}` : ''}`);
+    }
+    const set = (id, v) => { const el = document.getElementById(id); if (el && el.textContent !== v) el.textContent = v; };
     set('bkElapsed', fmtTime(t - n.start));
-    set('bkRemain', len ? `-${fmtTime((end - t) / rate)}` : '--:--');
-    set('bkChapter', cur.nav.length > 1 ? `${n.title} · ${idx + 1} of ${cur.nav.length}` : '');
+    set('bkRemain', len ? `−${fmtTime((end - t) / rate)}` : '--:--');
+    const chapter = cur.nav.length > 1 ? `${n.title} · ${idx + 1} of ${cur.nav.length}` : '';
+    set('bkChapter', chapter);
+    $('#bkChapter')?.setAttribute('aria-label', chapter ? `Chapter ${idx + 1} of ${cur.nav.length}: ${n.title}. Show chapters` : 'Chapters');
     const p = { ...prog(cur.book.id), track: cur.track, pos: t, finished: false };
     const s = stats(cur.book, p);
     set('bkBookLeft', s.left != null ? `${Math.round(s.frac * 100)}% · ${fmtLeft(s.left / rate)}` : `${Math.round(s.frac * 100)}%`);
-    const play = $('#bkPlayBtn');
-    if (play) { const v = audio.paused ? '▶' : '❚❚'; if (play.textContent !== v) play.textContent = v; play.title = audio.paused ? 'Play' : 'Pause'; }
-    set('bkSpeedBtn', fmtSpeed(rate));
-    set('bkSleepBtn', sleep?.until ? `🌙 ${fmtTime((sleep.until - Date.now()) / 1000)}` : sleep?.chapter ? '🌙 End of chapter' : '🌙 Sleep');
+    setPlayButton($('#bkPlayBtn'));
+    set('bkSpeedText', fmtSpeed(rate));
+    $('#bkSpeedBtn')?.setAttribute('aria-label', `Playback speed ${fmtSpeed(rate)}`);
+    const sleepText = sleep?.until ? fmtTime((sleep.until - Date.now()) / 1000) : sleep?.chapter ? 'End of chapter' : 'Sleep';
+    set('bkSleepText', sleepText);
+    $('#bkSleepBtn')?.setAttribute('aria-label', sleep ? `Sleep timer: ${sleep.chapter ? 'end of chapter' : `${sleepText} left`}` : 'Sleep timer');
     $('#bkSleepBtn')?.classList.toggle('on', !!sleep);
     updatePositionState();
   }
@@ -675,21 +806,19 @@ export function initBooks(ctx) {
     const show = !!cur && isVisible() && bs.view !== 'listen';
     mini.hidden = !show;
     if (!show) return;
-    const key = `${cur.book.id}|${cur.track}|${navIndex()}`;
+    const key = `${cur.book.id}|${cur.track}|${navIndex()}|${skipBack()}`;
     if (key !== miniKey) {
       miniKey = key;
       const n = cur.nav[navIndex()];
-      mini.innerHTML = `<button class="bk-mini-main" data-act="player">
+      mini.innerHTML = `<button class="bk-mini-main" data-act="player" aria-label="Open player: ${esc(cur.book.title)}">
           ${coverHTML(cur.book, 'tiny')}
-          <span class="bk-mini-text"><b>${esc(cur.book.title)}</b><span class="muted">${esc(n && cur.nav.length > 1 ? n.title : cur.book.author)}</span></span>
+          <span class="bk-mini-text" aria-hidden="true"><b>${esc(cur.book.title)}</b><span class="muted">${esc(n && cur.nav.length > 1 ? n.title : cur.book.author)}</span></span>
         </button>
-        <button class="bk-mini-btn" data-act="back" title="Back ${skipBack()} s">↺</button>
-        <button class="bk-mini-btn bk-mini-play" data-act="toggle" id="bkMiniPlay">▶</button>
-        <div class="bk-mini-bar"><i id="bkMiniFill"></i></div>`;
+        <button class="bk-mini-btn" data-act="back" aria-label="Back ${skipBack()} seconds" title="Back ${skipBack()} seconds">${ICON.back}</button>
+        <button class="bk-mini-btn bk-mini-play" data-act="toggle" id="bkMiniPlay"></button>
+        <div class="bk-mini-bar" aria-hidden="true"><i id="bkMiniFill"></i></div>`;
     }
-    const pb = $('#bkMiniPlay');
-    const v = audio.paused ? '▶' : '❚❚';
-    if (pb.textContent !== v) pb.textContent = v;
+    setPlayButton($('#bkMiniPlay'));
     const s = stats(cur.book, { ...prog(cur.book.id), track: cur.track, pos: position(), finished: false });
     $('#bkMiniFill').style.width = `${(s.frac * 100).toFixed(2)}%`;
   }
@@ -784,7 +913,11 @@ export function initBooks(ctx) {
       case 'remove': closeSheet(); return removeDeviceBook(cur.book);
       case 'edit': return editSheet();
       case 'filter': bs.filter = el.dataset.v; ls.set('bn.bookFilter', bs.filter); return render();
-      case 'rescan': toast('Scanning your home server…'); await reload({ pi: 'force' }); return toast(`${bs.pi.length} book${bs.pi.length === 1 ? '' : 's'} on your home server`);
+      case 'rescan': {
+        toast('Looking for new books on your home server…');
+        await reload({ pi: 'force' });
+        return toast(bs.piState === 'ok' ? `${bs.pi.length} book${bs.pi.length === 1 ? '' : 's'} on your home server` : 'Your home server isn’t reachable right now.');
+      }
       case 'add': return addSheet();
       case 'add-files': closeSheet(); return $('#bkFileInput').click();
       case 'add-folder': closeSheet(); return $('#bkFolderInput').click();
@@ -865,7 +998,8 @@ export function initBooks(ctx) {
   }
 
   // Refresh the home-server library whenever the app comes back to the foreground.
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && bs.piState !== 'none') loadPi().then(render); });
+  // Re-check the home server whenever the app comes back to the foreground (it may have been unreachable).
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') loadPi({ recheck: true }).then(update); });
 
   return {
     views: VIEWS,

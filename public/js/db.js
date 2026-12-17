@@ -30,8 +30,16 @@ function open() {
           }
         }
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const db = req.result;
+        // A newer version of the app was opened in another tab: let it upgrade, then reload into it.
+        db.onversionchange = () => { db.close(); location.reload(); };
+        resolve(db);
+      };
       req.onerror = () => reject(req.error);
+      // An older copy of the app (another tab or a backgrounded Home Screen app) is holding the
+      // database open. It reloads itself via onversionchange; tell the user in case it can't.
+      req.onblocked = () => window.dispatchEvent(new CustomEvent('bn-db-blocked'));
     });
   }
   return dbPromise;

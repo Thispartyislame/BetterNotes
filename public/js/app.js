@@ -1226,6 +1226,8 @@ async function init() {
   }
 }
 
+window.addEventListener('bn-db-blocked', () => toast('Updating BetterNotes… Close any other BetterNotes tabs or windows (including the Home Screen app) to finish.', 15000));
+
 init().catch((err) => {
   console.error(err);
   document.body.innerHTML = `<p style="padding:24px">BetterNotes could not start: ${esc(err.message)}. Private browsing modes can block storage.</p>`;

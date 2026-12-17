@@ -7,11 +7,14 @@
 // A cover.jpg / folder.jpg next to the files is used, otherwise the art embedded in the file.
 import fs from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
+import { pipeline } from 'node:stream';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { readAudioMeta, AUDIO_EXT, IMAGE_EXT, natural, guessFromName } from '../public/js/audiometa.js';
 
-const DISC_RE = /^(cd|disc|disk|part|vol(ume)?)[\s._-]*\d+/i;
+// Only CD/disc folders are merged into one book. "Volume 1" / "Part 2" folders are separate books.
+const DISC_RE = /^(cd|disc|disk)[\s._-]*\d+/i;
+const VOLUME_RE = /^(vol(ume)?|part|book)[\s._-]*\d+/i;
 const COVER_RE = /^(cover|folder|front|album|poster)\.(jpe?g|png|webp)$/i;
 const AUDIO_MIME = {
   '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.m4b': 'audio/mp4', '.mp4': 'audio/mp4', '.aac': 'audio/aac',
@@ -73,8 +76,13 @@ export function createLibrary({ dir, cacheFile, log }) {
     const parentRel = path.relative(root, path.dirname(bookDir || files[0]));
     const guess = guessFromName(nameForGuess);
     const parentName = parentRel && !parentRel.startsWith('..') ? path.basename(parentRel) : '';
+    // "Series/Volume 2" → title "Series, Volume 2", author from the folder above the series.
+    const grandRel = parentRel ? path.dirname(parentRel) : '.';
+    const isVolume = !!bookDir && !!parentName && VOLUME_RE.test(path.basename(bookDir)) && !guess.author;
+    if (isVolume) guess.title = `${parentName}, ${guess.title}`;
+    const folderAuthor = isVolume ? (grandRel !== '.' ? path.basename(grandRel) : '') : parentName;
     const title = (tracks.length === 1 ? first.album || first.title : first.album) || guess.title;
-    const author = first.artist || guess.author || (parentName && !DISC_RE.test(parentName) ? parentName : '');
+    const author = first.artist || guess.author || folderAuthor;
 
     let coverFile = null;
     if (bookDir) {
@@ -212,6 +220,14 @@ export function createLibrary({ dir, cacheFile, log }) {
     }
   }
 
+  // pipeline() closes the file when the player aborts a request (every seek does) and turns a
+  // read error (e.g. a USB drive unplugged mid-book) into a closed response instead of a crash.
+  function sendFile(file, res) {
+    pipeline(file, res, (err) => {
+      if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') log('Audiobook stream error', err.message);
+    });
+  }
+
   async function stream(req, res, id, n, send) {
     const b = await find(id);
     const t = b?.tracks[n];
@@ -232,11 +248,11 @@ export function createLibrary({ dir, cacheFile, log }) {
       }
       res.writeHead(206, { ...base, 'content-range': `bytes ${start}-${end}/${stat.size}`, 'content-length': end - start + 1 });
       if (req.method === 'HEAD') return res.end();
-      return createReadStream(t.abs, { start, end }).pipe(res);
+      return sendFile(createReadStream(t.abs, { start, end }), res);
     }
     res.writeHead(200, { ...base, 'content-length': stat.size });
     if (req.method === 'HEAD') return res.end();
-    createReadStream(t.abs).pipe(res);
+    sendFile(createReadStream(t.abs), res);
   }
 
   return { list, cover, stream, ensure };

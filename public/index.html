@@ -155,7 +155,7 @@
   </main>
   <main id="workoutPane">
     <header class="wk-topbar">
-      <button id="wkMenuBtn" class="icon-btn" title="Menu">☰</button>
+      <button id="wkMenuBtn" class="icon-btn" title="Menu" aria-label="Menu">☰</button>
       <span id="wkTopTitle">Workout</span>
     </header>
     <div id="wkContent" class="wk-content"></div>
@@ -169,8 +169,9 @@
   </main>
   <main id="booksPane">
     <header class="wk-topbar">
-      <button id="bkMenuBtn" class="icon-btn" title="Menu">☰</button>
+      <button id="bkMenuBtn" class="icon-btn" title="Menu" aria-label="Menu">☰</button>
       <span id="bkTopTitle">Audiobooks</span>
+      <button id="bkTopMore" class="bk-top-btn" data-act="more" aria-label="More options" title="More options" hidden><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="5" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="19" cy="12" r="1.8" fill="currentColor"/></svg></button>
     </header>
     <div id="bkContent" class="wk-content bk-content"></div>
     <div id="bkMini" class="bk-mini" hidden></div>
