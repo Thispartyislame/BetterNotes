@@ -749,6 +749,32 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
 .bk-extras svg { width: 17px; height: 17px; }
 .bk-extras button.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
 
+/* Downloads: the line under the title in the player, the banner in the library, the card badge. */
+.bk-dl { display: flex; justify-content: center; width: 100%; }
+.bk-dl:empty { display: none; }
+.bk-dl-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 14px; border-radius: 22px; font-size: 14px; color: var(--accent); font-weight: 600; }
+.bk-dl-done { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; font-size: 13px; color: var(--muted); }
+.bk-dl-done .icon { color: var(--accent); }
+.bk-dl-prog { width: min(100%, 360px); display: flex; flex-direction: column; gap: 4px; }
+.bk-dl-line { display: flex; align-items: center; gap: 6px; }
+.bk-dl-text { flex: 1; min-width: 0; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bk-dl-act { min-height: 44px; padding: 0 12px; border-radius: 10px; font-size: 14px; font-weight: 600; color: var(--accent); flex: none; }
+.bk-dl-bar { height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
+.bk-dl-bar i { display: block; height: 100%; background: var(--accent); transition: width .25s linear; }
+.bk-dl-msg { text-align: left; }
+.bk-dl-banner { display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg); }
+.bk-dl-banner[hidden] { display: none; }
+.bk-dl-banner-icon { color: var(--accent); display: grid; place-items: center; flex: none; }
+.bk-dl-banner-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.bk-dl-banner-main b { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bk-dl-badge { color: var(--accent); }
+.bk-dl-badge.busy { color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { .bk-dl-bar i { transition: none; } }
+.set-dl { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: space-between; }
+.set-dl-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 200px; }
+.set-dl-text > span:first-child { font-weight: 600; }
+.set-dl button { flex: none; display: inline-flex; align-items: center; gap: 6px; }
+
 /* Mini player */
 .bk-mini { display: flex; align-items: center; gap: 4px; background: var(--bg); border-top: 1px solid var(--border); padding: 8px 12px 10px; position: relative; }
 .bk-mini-main { flex: 1; display: flex; align-items: center; gap: 10px; text-align: left; min-width: 0; padding: 2px; }
@@ -799,6 +825,7 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
   .bk-grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 16px 12px; }
   .bk-row { grid-auto-columns: 124px; }
   .bk-tools select { max-width: 42vw; }
+  .bk-meta .bk-dl-done { min-height: 24px; }
 }
 
 /* ================= Hover (mouse and trackpad only, so taps on iOS don't leave hover stuck) ================= */
@@ -838,6 +865,7 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
   .bk-controls .bk-play:hover { background: var(--accent-hover); }
   .bk-list-item:hover { background: var(--bg-soft); }
   .bk-mini-btn:not(.bk-mini-play):hover { background: var(--hover); }
+  .bk-dl-btn:hover, .bk-dl-act:hover { background: var(--hover); }
 }
 
 /* ================= Touch: every control at least 44 x 44 ================= */

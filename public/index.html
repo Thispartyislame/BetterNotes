@@ -167,6 +167,7 @@
 <div id="nowStrip" class="bk-mini np-strip" hidden data-bottom-chrome aria-label="Now playing"></div>
 
 <audio id="bkAudio" preload="metadata"></audio>
+<div id="bkDlLive" class="visually-hidden" role="status" aria-live="polite"></div>
 <div id="bkModal" class="modal" hidden><div id="bkModalCard" class="modal-card" role="dialog" aria-modal="true"></div></div>
 <input type="file" id="bkFileInput" accept="audio/*,.m4b,.m4a,.mp3,.aac,.ogg,.opus,.flac,image/*" multiple hidden>
 <input type="file" id="bkFolderInput" webkitdirectory multiple hidden>
@@ -199,6 +200,10 @@
       <div class="set-pair">
         <label>Skip back<select class="text-input" name="skipBack"><option value="5">5 seconds</option><option value="10">10 seconds</option><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="45">45 seconds</option><option value="60">60 seconds</option></select></label>
         <label>Skip forward<select class="text-input" name="skipFwd"><option value="10">10 seconds</option><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="45">45 seconds</option><option value="60">60 seconds</option><option value="90">90 seconds</option></select></label>
+      </div>
+      <div class="set-dl">
+        <div class="set-dl-text"><span>Downloads</span><span id="dlUsage" class="hint">None</span></div>
+        <button type="button" id="dlRemoveAll" class="ghost small" hidden><span data-icon="trash" data-icon-size="16"></span>Remove all downloads</button>
       </div>
     </section>
     <div class="set-foot"><span id="settingsSaved" class="small muted" role="status" aria-live="polite">Changes save as you make them.</span><button class="primary" type="submit">Done</button></div>

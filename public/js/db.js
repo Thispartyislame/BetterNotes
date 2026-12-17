@@ -1,10 +1,14 @@
 // Promise wrapper around IndexedDB. Data lives in the browser; every change to a synced
 // store is also recorded in an "outbox" so it can be pushed to the home server.
 const DB_NAME = 'betternotes';
-const VERSION = 3;
+const VERSION = 4;
 export const SYNCED = ['notes', 'notebooks', 'workouts', 'routines', 'exercises', 'progress'];
-// Audiobooks added from this device. Not synced: the audio stays on the device it was added on.
-const LOCAL = ['localbooks', 'localfiles'];
+// Device-only stores, never synced:
+//   localbooks, localfiles  audiobooks added from this device (v3)
+//   downloads, dlparts      home-server audiobooks downloaded for offline listening (v4):
+//                           one record per book, and the audio in 4 MB pieces keyed
+//                           "<bookId>:<track 00000>:<piece 000000>" (see js/downloads.js)
+const LOCAL = ['localbooks', 'localfiles', 'downloads', 'dlparts'];
 
 let dbPromise;
 let stamp = 0;
@@ -53,7 +57,7 @@ function tx(stores, mode, fn) {
         const req = fn(t);
         t.oncomplete = () => resolve(req && 'result' in req ? req.result : undefined);
         t.onerror = () => reject(t.error);
-        t.onabort = () => reject(t.error);
+        t.onabort = () => reject(t.error || new DOMException('The database write was cancelled.', 'AbortError'));
       })
   );
 }
@@ -135,6 +139,21 @@ export const db = {
     get: (store, id) => tx(store, 'readonly', (t) => t.objectStore(store).get(id)),
     put: (store, items) => tx(store, 'readwrite', (t) => arr(items).forEach((i) => t.objectStore(store).put(i))),
     remove: (store, ids) => tx(store, 'readwrite', (t) => arr(ids).forEach((id) => t.objectStore(store).delete(id))),
+    /** Records whose key starts with `prefix`, in key order. */
+    byPrefix: (store, prefix) => tx(store, 'readonly', (t) => t.objectStore(store).getAll(IDBKeyRange.bound(prefix, `${prefix}\uffff`))),
+    keys: (store) => tx(store, 'readonly', (t) => t.objectStore(store).getAllKeys()),
+    /**
+     * Delete in one transaction, so a crash can't leave half of it behind.
+     * `ops`: [{ store, id }] or [{ store, prefix }] or [{ store, all: true }].
+     */
+    purge: (ops) => tx([...new Set(ops.map((o) => o.store))], 'readwrite', (t) => {
+      for (const o of ops) {
+        const s = t.objectStore(o.store);
+        if (o.all) s.clear();
+        else if (o.prefix != null) s.delete(IDBKeyRange.bound(o.prefix, `${o.prefix}\uffff`));
+        else s.delete(o.id);
+      }
+    }),
   },
 
   outbox: () => tx('outbox', 'readonly', (t) => t.objectStore('outbox').getAll()),

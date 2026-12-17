@@ -37,6 +37,7 @@ export const ICONS = {
   'theme-auto': '<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" ' + F + '/>',
   import: line('M12 15V4M7.5 8.5L12 4l4.5 4.5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4'),
   download: line('M12 4v11M7.5 10.5L12 15l4.5-4.5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4'),
+  'check-circle': '<circle cx="12" cy="12" r="8.5"/>' + line('M8.4 12.3l2.5 2.5 4.8-5'),
   backup: line('M12 4v11M7.5 10.5L12 15l4.5-4.5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4'),
   cloud: line(CLOUD),
   'cloud-check': line(CLOUD) + line('M9.3 13.6l2 2 3.6-3.7'),

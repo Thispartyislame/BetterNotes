@@ -1353,6 +1353,7 @@ function bindEvents() {
   $('#settingsDialog').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
   $('#settingsDialog').addEventListener('keydown', (e) => { if (e.key === 'Escape') e.stopPropagation(); });
   $('#syncNowBtn').addEventListener('click', async () => { await serverHealth(true); syncNow(); });
+  $('#dlRemoveAll').addEventListener('click', async () => { if (await books.downloads.removeAll()) renderDownloadUsage(); });
 }
 
 /** Fill in missing fields so a malformed or older record can't break the UI. */
@@ -1457,8 +1458,19 @@ async function openSettings() {
     ? `Connected to your home server <b>${esc(h.name || 'BetterNotes')}</b>.${h.auth ? ' It asks for a password.' : ''}`
     : 'No home server found, so everything stays in this browser on this device. To sync between devices:';
   $('#serverSteps').hidden = !!h;
+  renderDownloadUsage();
   $('#tokenRow').hidden = !h;
   $('#syncNowBtn').hidden = !h;
+}
+
+/** Settings → Audiobooks → Downloads: space used by books downloaded from the home server. */
+function renderDownloadUsage() {
+  const u = books.downloads.usage();
+  const size = (n) => (n < 1048576 ? `${Math.round(n / 1024)} KB` : n < 1073741824 ? `${Math.round(n / 1048576)} MB` : `${(n / 1073741824).toFixed(1)} GB`);
+  $('#dlUsage').textContent = u.count
+    ? `${u.count} book${u.count === 1 ? '' : 's'} · ${size(u.bytes)} on this device${u.done < u.count ? ` (${u.count - u.done} still downloading)` : ''}`
+    : 'None. Download a book in the player to listen without your home server.';
+  $('#dlRemoveAll').hidden = !u.count;
 }
 
 /** Settings save as they change, so closing the dialog (Esc, backdrop, Done) never loses anything. */

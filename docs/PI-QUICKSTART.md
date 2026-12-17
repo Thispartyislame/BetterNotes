@@ -171,6 +171,12 @@ Now and then, copy `~/BetterNotes/backups/` off the Pi.
 
 Don't rename a book's folder after you've started listening, or you'll lose your place in it.
 
+## Listening without the Pi
+In the player, tap **Download** (or ⋯ → Download to this device). A downloaded book plays from the phone at the gym,
+with no Wi-Fi, or with the stick pulled out, and your place still syncs. On iPhone, keep the app open while a big book
+downloads: iOS pauses it in the background and it picks up where it left off when you come back.
+Settings → Audiobooks shows the space used and can remove all downloads.
+
 ## If something goes wrong
 - **The build stops with "Killed":** redo the swap step, then run `docker compose up -d --build` again.
 - **`is not a shared or slave mount`:** remove the `BN_AUDIOBOOKS_PROPAGATION` line from `.env` and run

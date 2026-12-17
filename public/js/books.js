@@ -1,6 +1,7 @@
 // Audiobooks: a cover gallery and a player that remembers where you stopped.
 // Books come from two places:
-//   • your Raspberry Pi's audiobook folder (streamed, see server/books.js)
+//   • your Raspberry Pi's audiobook folder (streamed, see server/books.js), optionally
+//     downloaded to this device to play without the server (js/downloads.js)
 //   • files you add on this device (kept in this browser's storage)
 // Listening progress is a synced store, so you can stop on your phone and carry on on your laptop.
 import { db } from './db.js';
@@ -9,6 +10,7 @@ import { escapeHTML as esc } from './sanitize.js';
 import { readBlobMeta, AUDIO_EXT, IMAGE_EXT, natural, guessFromName } from './audiometa.js';
 import { icon } from './icons.js';
 import { confirmSheet } from './ui.js';
+import { createDownloads } from './downloads.js';
 
 const $ = (s) => document.querySelector(s);
 const VIEWS = ['books', 'listen'];
@@ -81,7 +83,8 @@ export function initBooks(ctx) {
     piError: '',
     device: [],
     progress: new Map(),
-    filter: ls.get('bn.bookFilter', 'all'),
+    filter: ls.get('bn.bookFilter', 'all') === 'device' ? 'downloaded' : ls.get('bn.bookFilter', 'all'),
+    dlv: 0, // bumped when a download starts, finishes or goes away
     sort: ls.get('bn.bookSort', 'title'), // "Continue listening" already shows recent books
     q: '',
   };
@@ -103,11 +106,41 @@ export function initBooks(ctx) {
   const skipBack = () => Number(ls.get('bn.skipBack', '15')) || 15;
   const skipFwd = () => Number(ls.get('bn.skipFwd', '30')) || 30;
   const tokenQ = () => (getToken() ? `?t=${encodeURIComponent(getToken())}` : '');
-  const allBooks = () => [...bs.pi, ...bs.device];
-  const bookById = (id) => allBooks().find((b) => b.id === id);
   const prog = (id) => bs.progress.get(id);
 
+  /* ---------- downloads (home-server books kept on this device) ---------- */
+  const dl = createDownloads({
+    trackUrl: (id, i) => `api/books/${id}/${i}${tokenQ()}`,
+    coverUrl: (id) => `api/books/${id}/cover${tokenQ()}`,
+    onChange: onDownloadChange,
+  });
+  let dlLoaded = false;
+  const dropping = new Set(); // downloads being removed: play from the server meanwhile
+  const onServer = (id) => bs.pi.some((b) => b.id === id);
+
+  // Server books, then downloaded books the server doesn't list right now (stick out, server
+  // reset), then books added on this device. Same id as the server book, so no duplicates.
+  let merged = null;
+  let mergedKey = [];
+  function allBooks() {
+    if (merged && mergedKey[0] === bs.pi && mergedKey[1] === bs.device && mergedKey[2] === bs.dlv) return merged;
+    const ids = new Set(bs.pi.map((b) => b.id));
+    const extra = dl.all().filter((r) => r.state === 'done' && !ids.has(r.id)).map((r) => ({
+      id: r.id, title: r.title, author: r.author, path: r.path, addedAt: r.addedAt, size: r.size, cover: r.hasCover, tracks: r.tracks, source: 'pi', offline: true,
+    }));
+    merged = [...bs.pi, ...extra, ...bs.device];
+    mergedKey = [bs.pi, bs.device, bs.dlv];
+    return merged;
+  }
+  const bookById = (id) => allBooks().find((b) => b.id === id);
+
   function coverUrl(b) {
+    const d = b.source === 'pi' ? dl.get(b.id) : null;
+    if (d?.cover) {
+      const k = `dl:${b.id}`;
+      if (!coverUrls.has(k)) coverUrls.set(k, URL.createObjectURL(d.cover));
+      return coverUrls.get(k);
+    }
     if (b.source === 'pi') return b.cover ? `api/books/${b.id}/cover${tokenQ()}` : null;
     if (!b.cover) return null;
     if (!coverUrls.has(b.id)) coverUrls.set(b.id, URL.createObjectURL(b.cover));
@@ -185,7 +218,15 @@ export function initBooks(ctx) {
     const [progress, device] = await Promise.all([db.all('progress'), db.local.all('localbooks')]);
     bs.progress = new Map(progress.map((p) => [p.id, p]));
     bs.device = device.map((b) => ({ ...b, source: 'device' }));
-    if (pi) await loadPi(pi === 'force' ? { rescan: true } : {});
+    if (!dlLoaded) {
+      dlLoaded = true;
+      try { await dl.load(); bs.dlv += 1; } catch (err) { console.error('Downloads:', err); }
+    }
+    if (pi) {
+      await loadPi(pi === 'force' ? { rescan: true } : {});
+      // A download that was interrupted (app closed, connection lost) carries on.
+      if (bs.piState === 'ok') dl.resume(null, { networkOnly: true });
+    }
     // Another device moved on while we sit paused: follow it. Only for saves newer than our
     // own last one, and never while a track is still loading.
     if (cur && audio.paused && pendingSeek == null) {
@@ -211,7 +252,7 @@ export function initBooks(ctx) {
     refreshCards();
     renderDynamic();
   }
-  const libraryKey = () => JSON.stringify([bs.piState, bs.filter, bs.sort, allBooks().map((b) => `${b.id}:${b.title}:${b.author}`), continuing().map((b) => b.id), filtered().map((b) => b.id)]);
+  const libraryKey = () => JSON.stringify([bs.piState, bs.filter, bs.sort, bs.dlv, allBooks().map((b) => `${b.id}:${b.title}:${b.author}`), continuing().map((b) => b.id), filtered().map((b) => b.id)]);
 
   /** Restore the last book: this device's, or else the one most recently played on any device. */
   async function restoreLast() {
@@ -225,12 +266,17 @@ export function initBooks(ctx) {
 
   /* ---------- playback ---------- */
   async function srcFor(b, i) {
-    if (b.source === 'pi') return `api/books/${b.id}/${i}${tokenQ()}`;
+    if (b.source === 'pi') {
+      // A downloaded copy plays from the device even when the server is there: faster, no data.
+      if (dl.hasTrack(b.id, i) && !dropping.has(b.id)) {
+        const blob = await dl.trackBlob(b.id, i).catch(() => null);
+        if (blob) return (objectUrl = URL.createObjectURL(blob));
+      }
+      return `api/books/${b.id}/${i}${tokenQ()}`;
+    }
     const rec = await db.local.get('localfiles', `${b.id}:${i}`);
     if (!rec) throw new Error('This file is missing from this device.');
-    if (objectUrl) URL.revokeObjectURL(objectUrl);
-    objectUrl = URL.createObjectURL(rec.blob);
-    return objectUrl;
+    return (objectUrl = URL.createObjectURL(rec.blob));
   }
 
   async function loadTrack(i, pos = 0, play = true) {
@@ -238,9 +284,15 @@ export function initBooks(ctx) {
     i = Math.max(0, Math.min(i, cur.book.tracks.length - 1));
     cur.track = i;
     pendingSeek = pos;
+    // Revoke the previous object URL only once the player has moved off it, or it may still
+    // ask for a range of the old file (ERR_FILE_NOT_FOUND).
+    const prevUrl = objectUrl;
+    objectUrl = null;
     try {
       audio.src = await srcFor(cur.book, i);
+      if (prevUrl && prevUrl !== objectUrl) URL.revokeObjectURL(prevUrl);
     } catch (err) {
+      objectUrl = prevUrl;
       // pendingSeek stays set, so the next press of Play retries from the same spot.
       audio.removeAttribute('src');
       toast(err.message, 4000);
@@ -395,8 +447,10 @@ export function initBooks(ctx) {
 
   function finishBook() {
     if (!cur) return;
-    setProgress(cur.book, { finished: true, finishedAt: Date.now(), track: 0, pos: 0 });
-    toast(`Finished “${cur.book.title}”`, 4000);
+    const b = cur.book;
+    setProgress(b, { finished: true, finishedAt: Date.now(), track: 0, pos: 0 });
+    if (dl.isDone(b.id)) toast(`Finished “${b.title}”`, { duration: 8000, action: 'Remove download', onAction: () => removeDownload(b) });
+    else toast(`Finished “${b.title}”`, 4000);
     render();
   }
 
@@ -454,7 +508,8 @@ export function initBooks(ctx) {
   audio.addEventListener('error', () => {
     if (!cur || !audio.getAttribute('src')) return;
     const code = audio.error?.code;
-    toast(code === 4 ? 'This browser can’t play this file format.' : 'Couldn’t load the audio. Is your home server reachable?', 5000);
+    const local = audio.src.startsWith('blob:');
+    toast(code === 4 ? 'This browser can’t play this file format.' : local ? 'Couldn’t play the copy on this device.' : 'Couldn’t load the audio. Is your home server reachable?', 5000);
     renderDynamic();
   });
   window.addEventListener('pagehide', () => saveProgress(true));
@@ -586,11 +641,207 @@ export function initBooks(ctx) {
     showView('books');
   }
 
+  /* ---------- downloads: actions and status ---------- */
+  const titleOf = (id) => dl.get(id)?.title || bookById(id)?.title || 'the book';
+  let lastAnnounce = 0;
+  let lastQuarter = new Map();
+  function announce(msg) {
+    lastAnnounce = Date.now();
+    const el = $('#bkDlLive');
+    if (el) el.textContent = msg;
+  }
+
+  function onDownloadChange(id, ev, detail) {
+    if (ev !== 'progress') { bs.dlv += 1; }
+    const st = dl.status(id);
+    const t = titleOf(id);
+    if (ev === 'start') { lastQuarter.set(id, 0); announce(`Downloading “${t}”`); }
+    else if (ev === 'track' && st.tracks > 1 && Date.now() - lastAnnounce > 15_000) announce(`Downloading “${t}”, ${st.track} of ${st.tracks}`);
+    else if (ev === 'progress') {
+      const q = Math.floor(st.frac * 4);
+      if (q > (lastQuarter.get(id) || 0) && q < 4) { lastQuarter.set(id, q); announce(`Downloading “${t}”, ${q * 25}%`); }
+    } else if (ev === 'done') { announce(`Downloaded “${t}”`); toast(`Downloaded “${t}”. It plays without your home server now.`, 4000); }
+    else if (ev === 'paused') { announce(`Download paused. ${detail?.message || ''}`); toast(`Download of “${t}” paused. ${detail?.message || ''}`, 5000); }
+    else if (ev === 'failed') {
+      const msg = detail?.kind === 'quota' ? `Not enough space on this device for “${t}”. Nothing was kept.` : `Couldn’t download “${t}”. ${detail?.message || ''} Nothing was kept.`;
+      announce(msg);
+      toast(msg, 6000);
+    } else if (ev === 'cancelled') announce('Download cancelled');
+    if (['removed', 'cancelled', 'failed'].includes(ev)) {
+      const k = `dl:${id}`;
+      if (coverUrls.has(k)) {
+        // New renders use the server's cover from now on. Revoke later: the lock screen may
+        // still be fetching the old artwork.
+        const url = coverUrls.get(k);
+        coverUrls.delete(k);
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        if (cur?.book.id === id) { updateMediaSession(); miniKey = ''; stripKey = ''; }
+      }
+    }
+    if (ev === 'progress') renderDownloads();
+    else { update(); renderDownloads(); }
+  }
+
+  async function startDownload(b) {
+    if (!b || b.source !== 'pi') return;
+    const st = dl.status(b.id);
+    if (st.state === 'paused') return dl.resume(b.id);
+    if (st.state !== 'none') return;
+    if (!onServer(b.id)) return toast('This book isn’t on your home server right now.', 4000);
+    if (!(await serverHealth())) return toast('Your home server isn’t reachable right now. Try again when you’re connected.', 4000);
+    try {
+      const est = await navigator.storage?.estimate?.();
+      if (est?.quota) {
+        const free = Math.max(0, est.quota - (est.usage || 0));
+        const need = dl.remaining(b);
+        if (need > free) {
+          const ok = await confirmSheet({
+            title: 'This book may not fit',
+            body: `It needs about ${fmtSize(need)}, and this device has about ${fmtSize(free)} free for BetterNotes. If space runs out, the download stops and nothing is kept.`,
+            confirmLabel: 'Download anyway',
+          });
+          if (!ok) return;
+        }
+      }
+    } catch { /* no estimate: just try */ }
+    // Ask the browser not to clear our storage when the device runs low (best effort; iOS decides).
+    navigator.storage?.persist?.().catch(() => {});
+    try { await dl.start(b); } catch (err) { toast(`Couldn’t start the download: ${err.message}`, 5000); }
+  }
+
+  /** If `id` is playing from its download, move playback off it (to the server, or close). */
+  async function leaveDownload(id) {
+    if (cur?.book.id !== id || !audio.src.startsWith('blob:')) return;
+    if (onServer(id)) await loadTrack(cur.track, position(), !audio.paused);
+    else { closePlayer(); if (bs.view === 'listen') showView('books'); }
+  }
+
+  async function removeDownload(b) {
+    const r = dl.get(b.id);
+    if (!r) return;
+    if (r.state !== 'done') return cancelDownload(b.id);
+    const size = dl.bytesOf(b.id);
+    const ok = await confirmSheet({
+      title: `Remove the download of “${b.title}”?`,
+      body: `This frees ${fmtSize(size)} on this device. Your listening position is kept.${onServer(b.id) ? ' The book still plays from your home server.' : ' It isn’t on your home server right now, so it leaves your library until it’s back there.'}`,
+      confirmLabel: 'Remove download',
+      danger: true,
+    });
+    if (!ok) return;
+    dropping.add(b.id);
+    try {
+      await leaveDownload(b.id);
+      await dl.remove(b.id);
+      toast(`Removed the download. ${fmtSize(size)} freed.`);
+    } catch (err) {
+      toast(`Couldn’t remove the download: ${err.message}`, 5000);
+    } finally { dropping.delete(b.id); }
+  }
+
+  async function cancelDownload(id) {
+    dropping.add(id);
+    try { await leaveDownload(id); await dl.cancel(id); } finally { dropping.delete(id); }
+  }
+
+  /** Settings → Audiobooks → Downloads. Resolves true if anything was removed. */
+  async function removeAllDownloads() {
+    const u = dl.usage();
+    if (!u.count) return false;
+    const ok = await confirmSheet({
+      title: 'Remove all downloads?',
+      body: `This frees ${fmtSize(u.bytes)} on this device. Listening positions are kept, and books on your home server still play from there.`,
+      confirmLabel: 'Remove all downloads',
+      danger: true,
+    });
+    if (!ok) return false;
+    const ids = dl.all().map((r) => r.id);
+    ids.forEach((id) => dropping.add(id));
+    try {
+      if (cur && ids.includes(cur.book.id)) await leaveDownload(cur.book.id);
+      await dl.removeAll();
+      toast(`Removed all downloads. ${fmtSize(u.bytes)} freed.`);
+    } finally { ids.forEach((id) => dropping.delete(id)); }
+    return true;
+  }
+
+  function dlText(st) {
+    const pct = `${Math.floor(st.frac * 100)}%`;
+    if (st.state === 'active') return st.tracks > 1 ? `Downloading ${st.track} of ${st.tracks} · ${pct}` : `Downloading · ${pct}`;
+    if (st.state === 'queued') return 'Waiting to download';
+    if (st.state === 'paused') return `Download paused · ${pct}`;
+    if (st.state === 'done') return 'Downloaded';
+    return '';
+  }
+
+  /** The download line in the player: a Download button, progress with Cancel, or "Downloaded". */
+  function dlBoxHTML(b, st) {
+    if (st.state === 'none') {
+      return b.source === 'pi' && onServer(b.id) ? `<button class="bk-dl-btn" data-act="dl-start" data-id="${esc(b.id)}">${icon('download', { size: 18 })}Download</button>` : '';
+    }
+    if (st.state === 'done') return `<span class="bk-dl-done">${icon('check-circle', { size: 16 })}Downloaded</span>`;
+    return `<div class="bk-dl-prog">
+        <div class="bk-dl-line"><span class="bk-dl-text"${st.message ? ` title="${esc(st.message)}"` : ''}>${esc(dlText(st))}</span>
+          ${st.state === 'paused' ? `<button class="bk-dl-act" data-act="dl-resume" data-id="${esc(b.id)}">Resume</button>` : ''}
+          <button class="bk-dl-act" data-act="dl-cancel" data-id="${esc(b.id)}" aria-label="Cancel download">Cancel</button></div>
+        <div class="bk-dl-bar" aria-hidden="true"><i style="width:${(st.frac * 100).toFixed(1)}%"></i></div>
+        ${st.state === 'paused' && st.message ? `<div class="bk-dl-msg small muted">${esc(st.message)}</div>` : ''}
+      </div>`;
+  }
+
+  /** Library: the download in progress (or waiting, or paused), with Cancel. */
+  function dlBannerHTML() {
+    const open = dl.all().filter((r) => r.state !== 'done').sort((a, b) => a.requestedAt - b.requestedAt);
+    if (!open.length) return '';
+    const st0 = open.map((r) => [r, dl.status(r.id)]);
+    const [r, st] = st0.find(([, x]) => x.state === 'active') || st0.find(([, x]) => x.state === 'paused') || st0[0];
+    const more = open.length - 1;
+    return `<div class="bk-dl-banner-icon" aria-hidden="true">${icon('download', { size: 20 })}</div>
+      <div class="bk-dl-banner-main">
+        <b>${esc(r.title)}</b>
+        <span class="bk-dl-text">${esc(dlText(st))}${more ? ` · ${more} more waiting` : ''}</span>
+        <div class="bk-dl-bar" aria-hidden="true"><i style="width:${(st.frac * 100).toFixed(1)}%"></i></div>
+      </div>
+      ${st.state === 'paused' ? `<button class="bk-dl-act" data-act="dl-resume" data-id="${esc(r.id)}">Resume</button>` : ''}
+      <button class="bk-dl-act" data-act="dl-cancel" data-id="${esc(r.id)}" aria-label="Cancel download of ${esc(r.title)}">Cancel</button>`;
+  }
+
+  /** Update download UI in place: only rebuild when the state changes, so buttons keep focus. */
+  function renderDownloads() {
+    if (!isVisible()) return;
+    const box = document.getElementById('bkDl');
+    if (box && cur) {
+      const st = dl.status(cur.book.id);
+      const key = `${cur.book.id}|${st.state}|${st.message || ''}|${onServer(cur.book.id)}`;
+      if (box.dataset.key !== key) { box.dataset.key = key; box.innerHTML = dlBoxHTML(cur.book, st); }
+      else {
+        const txt = box.querySelector('.bk-dl-text');
+        if (txt) txt.textContent = dlText(st);
+        const bar = box.querySelector('.bk-dl-bar i');
+        if (bar) bar.style.width = `${(st.frac * 100).toFixed(1)}%`;
+      }
+    }
+    const ban = document.getElementById('bkDlBanner');
+    if (ban) {
+      const html = dlBannerHTML();
+      const open = dl.all().filter((r) => r.state !== 'done').map((r) => `${r.id}:${dl.status(r.id).state}`).join(',');
+      ban.hidden = !html;
+      if (ban.dataset.key !== open) { ban.dataset.key = open; ban.innerHTML = html; }
+      else if (html) {
+        const tmp = document.createElement('div');
+        tmp.innerHTML = html;
+        ban.querySelector('.bk-dl-text').textContent = tmp.querySelector('.bk-dl-text').textContent;
+        ban.querySelector('.bk-dl-bar i').style.width = tmp.querySelector('.bk-dl-bar i').style.width;
+      }
+    }
+    refreshCards();
+  }
+
   function closePlayer() {
     saveProgress(true);
     audio.pause();
     audio.removeAttribute('src');
     audio.load();
+    if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
     cur = null;
     clearInterval(sleepTick);
     sleep = null;
@@ -606,7 +857,7 @@ export function initBooks(ctx) {
     if (bs.filter === 'listening') list = list.filter((b) => isStarted(b.id));
     else if (bs.filter === 'new') list = list.filter((b) => !prog(b.id) || (!isStarted(b.id) && !isFinished(b.id)));
     else if (bs.filter === 'finished') list = list.filter((b) => isFinished(b.id));
-    else if (bs.filter === 'device') list = list.filter((b) => b.source === 'device');
+    else if (bs.filter === 'downloaded') list = list.filter((b) => b.source === 'device' || dl.isDone(b.id));
     const by = {
       played: (a, b) => (prog(b.id)?.lastPlayedAt || 0) - (prog(a.id)?.lastPlayedAt || 0) || (b.addedAt || 0) - (a.addedAt || 0),
       added: (a, b) => (b.addedAt || 0) - (a.addedAt || 0),
@@ -624,19 +875,25 @@ export function initBooks(ctx) {
     // Same format for every book: the percentage always, plus time left once the length is known.
     const pct = `${Math.max(1, Math.round(s.frac * 100))}%`;
     const status = p?.finished ? 'Finished' : started ? (s.left != null ? `${pct} · ${fmtLeft(s.left)}` : pct) : s.total ? `New · ${fmtDur(s.total)}` : 'New';
-    return { s, playing, started, status, sig: `${playing}|${started}|${status}|${s.frac.toFixed(3)}|${b.title}|${b.author}` };
+    const d = b.source === 'pi' ? dl.status(b.id).state : 'none';
+    const where = d === 'done' ? 'downloaded' : d !== 'none' ? 'downloading' : b.source === 'device' ? 'device' : '';
+    return { s, playing, started, status, where, sig: `${playing}|${started}|${status}|${s.frac.toFixed(3)}|${b.title}|${b.author}|${where}` };
   }
 
   function cardHTML(b) {
-    const { s, playing, started, status, sig } = cardState(b);
-    const label = `${b.title}${b.author ? `, by ${b.author}` : ''}. ${status}${playing ? ', playing' : ''}${b.source === 'device' ? '. Stored on this device' : ''}`;
+    const { s, playing, started, status, where, sig } = cardState(b);
+    const whereLabel = { device: '. Stored on this device', downloaded: '. Downloaded', downloading: '. Downloading' }[where] || '';
+    const badge = where === 'device' ? `<span class="bk-on-device" title="Stored on this device">${icon('device', { size: 14 })}</span>`
+      : where === 'downloaded' ? `<span class="bk-on-device bk-dl-badge" title="Downloaded">${icon('check-circle', { size: 14 })}</span>`
+      : where === 'downloading' ? `<span class="bk-on-device bk-dl-badge busy" title="Downloading">${icon('download', { size: 14 })}</span>` : '';
+    const label = `${b.title}${b.author ? `, by ${b.author}` : ''}. ${status}${playing ? ', playing' : ''}${whereLabel}`;
     return `<button class="bk-card${playing ? ' playing' : ''}" data-act="open" data-id="${b.id}" data-sig="${esc(sig)}" title="${esc(b.title)}" aria-label="${esc(label)}">
       ${coverHTML(b)}
       ${started ? `<div class="bk-bar" aria-hidden="true"><i style="width:${(s.frac * 100).toFixed(1)}%"></i></div>` : ''}
       <div class="bk-card-text" aria-hidden="true">
         <div class="bk-card-title">${esc(b.title)}</div>
         <div class="bk-card-sub">${esc(b.author || '\u00a0')}</div>
-        <div class="bk-card-status">${playing ? '<span class="bk-eq"><i></i><i></i><i></i></span> ' : p_finished(b) ? icon('check', { size: 14 }) : ''}<span>${esc(status)}</span>${b.source === 'device' ? `<span class="bk-on-device" title="Stored on this device">${icon('device', { size: 14 })}</span>` : ''}</div>
+        <div class="bk-card-status">${playing ? '<span class="bk-eq"><i></i><i></i><i></i></span> ' : p_finished(b) ? icon('check', { size: 14 }) : ''}<span>${esc(status)}</span>${badge}</div>
       </div>
     </button>`;
   }
@@ -661,7 +918,8 @@ export function initBooks(ctx) {
     const piNote =
       bs.piState === 'ok' ? (bs.pi.length ? '' : `<p class="small muted">Your home server is connected, but no books were found in its audiobooks folder. Copy audiobooks there and press Refresh.</p>`)
       : bs.piState === 'error' ? `<p class="small danger-text">Couldn’t load the home server library: ${esc(bs.piError)}</p>`
-      : bs.piState === 'offline' ? '<p class="small muted bk-offline">Your home server isn’t reachable right now, so its books can’t play. Books on this device still work.</p>' : '';
+      : bs.piState === 'offline' ? '<p class="small muted bk-offline">Your home server isn’t reachable right now. Downloaded books and books added on this device still play.</p>' : '';
+    const offlineBooks = bs.device.length || dl.all().some((r) => r.state === 'done');
     const chip = (v, label) => `<button class="bk-chip${bs.filter === v ? ' on' : ''}" data-act="filter" data-v="${v}" aria-pressed="${bs.filter === v}">${label}</button>`;
     return `<div class="wk-page bk-page">
       <div class="title-row">
@@ -672,6 +930,7 @@ export function initBooks(ctx) {
         </div>
       </div>
       ${piNote}
+      <div id="bkDlBanner" class="bk-dl-banner" data-key="" hidden></div>
       ${!books.length ? emptyHTML() : `
         ${cont.length && bs.filter === 'all' ? `<div id="bkContinue"${bs.q ? ' hidden' : ''}><h2 class="wk-h2">Continue listening</h2><div class="bk-row">${cont.map(cardHTML).join('')}</div></div>` : ''}
         <div class="bk-tools">
@@ -680,7 +939,7 @@ export function initBooks(ctx) {
             ${[['title', 'Title'], ['author', 'Author'], ['played', 'Recently played'], ['added', 'Recently added']].map(([v, l]) => `<option value="${v}"${bs.sort === v ? ' selected' : ''}>${l}</option>`).join('')}
           </select>
         </div>
-        <div class="bk-chips" role="group" aria-label="Show">${chip('all', 'All')}${chip('listening', 'In progress')}${chip('new', 'Not started')}${chip('finished', 'Finished')}${bs.device.length && bs.pi.length ? chip('device', 'On this device') : ''}</div>
+        <div class="bk-chips" role="group" aria-label="Show">${chip('all', 'All')}${chip('listening', 'In progress')}${chip('new', 'Not started')}${chip('finished', 'Finished')}${offlineBooks || bs.filter === 'downloaded' ? chip('downloaded', 'Downloaded') : ''}</div>
         <div id="bkResults">${resultsHTML()}</div>
       `}
     </div>`;
@@ -729,6 +988,7 @@ export function initBooks(ctx) {
         <h1 class="bk-title">${esc(b.title)}</h1>
         <div class="muted">${esc(b.author)}</div>
         <button class="bk-chapter" data-act="chapters" id="bkChapter" aria-label="Chapters"></button>
+        <div id="bkDl" class="bk-dl" data-key=""></div>
       </div>
       <div class="bk-seek">
         <input id="bkSlider" type="range" min="0" max="1000" step="1" value="0" aria-label="Position in chapter">
@@ -767,6 +1027,7 @@ export function initBooks(ctx) {
     }
     stripKey = '';
     renderDynamic();
+    renderDownloads();
   }
 
   /** Swap a play/pause button's icon and label to match the player. */
@@ -893,9 +1154,18 @@ export function initBooks(ctx) {
   function moreSheet() {
     const b = cur.book;
     const s = stats(b);
+    const st = b.source === 'pi' ? dl.status(b.id) : { state: 'none' };
+    const where = b.source !== 'pi' ? 'Stored on this device'
+      : b.offline || !onServer(b.id) ? (st.state === 'done' ? 'Downloaded · not on your home server right now' : 'Not on your home server right now')
+      : `On your home server: <code>${esc(b.path)}</code>${st.state === 'done' ? ' · Downloaded' : ''}`;
+    const dlItems = b.source !== 'pi' ? ''
+      : st.state === 'none' ? (onServer(b.id) ? `<button class="bk-list-item" data-act="dl-start" data-id="${esc(b.id)}">${icon('download')}Download to this device</button>` : '')
+      : st.state === 'done' ? `<button class="bk-list-item danger-text" data-act="dl-remove" data-id="${esc(b.id)}">${icon('trash')}Remove download (${fmtSize(st.bytes)})</button>`
+      : `${st.state === 'paused' ? `<button class="bk-list-item" data-act="dl-resume" data-id="${esc(b.id)}">${icon('download')}Resume download</button>` : ''}<button class="bk-list-item" data-act="dl-cancel" data-id="${esc(b.id)}">${icon('close')}Cancel download</button>`;
     openSheet(`${sheetHead(esc(b.title))}
-      <p class="small muted">${b.source === 'pi' ? `On your home server: <code>${esc(b.path)}</code>` : 'Stored on this device'} · ${b.tracks.length} file${b.tracks.length === 1 ? '' : 's'} · ${fmtSize(b.size || 0)}${s.total ? ` · ${fmtTime(s.total, true)}` : ''}</p>
+      <p class="small muted">${where} · ${b.tracks.length} file${b.tracks.length === 1 ? '' : 's'} · ${fmtSize(b.size || 0)}${s.total ? ` · ${fmtTime(s.total, true)}` : ''}</p>
       <div class="bk-list">
+        ${dlItems}
         <button class="bk-list-item" data-act="restart">${icon('restart')}Start from the beginning</button>
         <button class="bk-list-item" data-act="finish">${icon('check')}Mark as finished</button>
         ${b.source === 'device' ? `<button class="bk-list-item" data-act="edit">${icon('edit')}Edit title and author</button><button class="bk-list-item danger-text" data-act="remove">${icon('trash')}Remove from this device</button>` : ''}
@@ -952,6 +1222,10 @@ export function initBooks(ctx) {
       case 'stop': closeSheet(); closePlayer(); return showView('books');
       case 'remove': closeSheet(); return removeDeviceBook(cur.book);
       case 'edit': return editSheet();
+      case 'dl-start': closeSheet(); return startDownload(bookById(el.dataset.id) || cur?.book);
+      case 'dl-cancel': closeSheet(); return cancelDownload(el.dataset.id);
+      case 'dl-resume': closeSheet(); return dl.resume(el.dataset.id);
+      case 'dl-remove': { closeSheet(); const b = bookById(el.dataset.id); return b && removeDownload(b); }
       case 'filter': bs.filter = el.dataset.v; ls.set('bn.bookFilter', bs.filter); return render();
       case 'rescan': {
         toast('Looking for new books on your home server…');
@@ -1039,7 +1313,10 @@ export function initBooks(ctx) {
 
   // Refresh the home-server library whenever the app comes back to the foreground.
   // Re-check the home server whenever the app comes back to the foreground (it may have been unreachable).
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') loadPi({ recheck: true }).then(update); });
+  // Downloads stopped by a lost connection (or iOS suspending the app) carry on at the same time.
+  const comeBack = () => loadPi({ recheck: true }).then(() => { update(); if (bs.piState === 'ok') dl.resume(null, { networkOnly: true }); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') comeBack(); });
+  window.addEventListener('online', comeBack);
 
   return {
     views: VIEWS,
@@ -1048,5 +1325,6 @@ export function initBooks(ctx) {
     show: showView,
     refreshServer: () => reload({ pi: true }),
     isPlaying: () => !!cur && !audio.paused,
+    downloads: { usage: () => dl.usage(), removeAll: removeAllDownloads },
   };
 }
