@@ -77,7 +77,6 @@ export function initBooks(ctx) {
   const bs = {
     view: 'books',
     pi: JSON.parse(ls.get('bn.piBooks', '[]') || '[]'),
-    piDir: '',
     piState: 'unknown', // unknown | ok | none | error
     piError: '',
     device: [],
@@ -173,7 +172,6 @@ export function initBooks(ctx) {
     try {
       const res = await api(`api/books${rescan ? '?refresh=1' : ''}`);
       bs.pi = res.books.map((b) => ({ ...b, source: 'pi' }));
-      bs.piDir = res.dir;
       bs.piState = 'ok';
       bs.piError = '';
       try { ls.set('bn.piBooks', JSON.stringify(bs.pi)); } catch { /* too big: fine */ }
@@ -661,7 +659,7 @@ export function initBooks(ctx) {
     const books = allBooks();
     const cont = continuing();
     const piNote =
-      bs.piState === 'ok' ? (bs.pi.length ? '' : `<p class="small muted">Your home server is connected, but no books were found in ${bs.piDir ? `<code>${esc(bs.piDir)}</code>` : 'its audiobooks folder'}. Copy audiobooks there and press Refresh.</p>`)
+      bs.piState === 'ok' ? (bs.pi.length ? '' : `<p class="small muted">Your home server is connected, but no books were found in its audiobooks folder. Copy audiobooks there and press Refresh.</p>`)
       : bs.piState === 'error' ? `<p class="small danger-text">Couldn’t load the home server library: ${esc(bs.piError)}</p>`
       : bs.piState === 'offline' ? '<p class="small muted bk-offline">Your home server isn’t reachable right now, so its books can’t play. Books on this device still work.</p>' : '';
     const chip = (v, label) => `<button class="bk-chip${bs.filter === v ? ' on' : ''}" data-act="filter" data-v="${v}" aria-pressed="${bs.filter === v}">${label}</button>`;
@@ -704,7 +702,7 @@ export function initBooks(ctx) {
       </div>
       <p class="small muted">${bs.piState === 'none'
         ? 'Files you add here stay in this browser. To have your books on every device, run the BetterNotes server on your Raspberry Pi, copy the books into its audiobooks folder (the <code>BN_AUDIOBOOKS</code> path in its <code>.env</code>, one folder or .m4b per book), and open the app from the Pi’s address.'
-        : `On the home server, copy books into <code>${esc(bs.piDir || 'the audiobooks folder')}</code> (one folder or .m4b per book) and press Refresh.`}</p>
+        : `On the home server, copy books into the audiobooks folder (one folder or .m4b per book) and press Refresh.`}</p>
     </div>`;
   }
 
@@ -926,7 +924,7 @@ export function initBooks(ctx) {
         <button class="primary" data-act="add-files">${icon('plus', { size: 18 })}Choose files</button>
         <button class="ghost" data-act="add-folder">${icon('folder', { size: 18 })}Choose a folder</button>
       </div>
-      <p class="small muted">Books added here are stored in this browser on this device only.${bs.piState === 'ok' ? ` To have a book on every device, copy it to ${bs.piDir ? `<code>${esc(bs.piDir)}</code>` : 'the audiobooks folder'} on your Pi instead.` : ''}</p>`);
+      <p class="small muted">Books added here are stored in this browser on this device only.${bs.piState === 'ok' ? ` To have a book on every device, copy it to the audiobooks folder on your Pi instead.` : ''}</p>`);
   }
 
   /* ---------- events ---------- */
