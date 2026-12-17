@@ -1,7 +1,7 @@
 // Two-way sync with the home server. Local-first: everything works offline and changes are
 // pushed/pulled whenever the server is reachable. Conflicts resolve by last edit wins.
 import { db } from './db.js';
-import { api, serverHealth } from './api.js';
+import { api, serverHealth, healthError } from './api.js';
 
 const CURSOR = 'bn.syncCursor';
 const SERVER_ID = 'bn.serverId';
@@ -16,6 +16,7 @@ const BATCH_COUNT = 500;
 
 let running = false;
 let again = false;
+let recheck = false; // check the server's health again (not the cached answer) on the next run
 let debounce;
 let onRemote = () => {};
 const statusListeners = new Set();
@@ -38,27 +39,37 @@ export function initSync({ onRemoteChange }) {
     clearTimeout(debounce);
     debounce = setTimeout(syncNow, 1500);
   });
-  window.addEventListener('online', () => syncNow());
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncNow(); });
+  // Back online or back in the foreground: the server may have been reset or become reachable,
+  // so ask it again instead of trusting the cached answer. In between, serverHealth() itself
+  // re-checks every few minutes (sooner, with backoff, after a failure).
+  window.addEventListener('online', () => syncNow({ recheck: true }));
+  window.addEventListener('offline', () => syncNow());
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncNow({ recheck: true }); });
   setInterval(syncNow, 30000);
   syncNow();
 }
 
-export async function syncNow() {
+/** A server answered before on this device, so a failed check means "unreachable", not "no server". */
+const knownServer = () => !!ls.get(SERVER_ID);
+
+export async function syncNow(opts) {
+  if (opts?.recheck) recheck = true;
   if (running) { again = true; return; }
   running = true;
   try {
-    const health = await serverHealth();
-    if (!health) return setStatus('local', 'No home server. Notes are stored in this browser only.');
     if (!navigator.onLine) return setStatus('offline', 'Offline. Changes will sync when you reconnect.');
+    const force = recheck;
+    recheck = false;
+    const health = await serverHealth(force);
+    if (!health) {
+      // serverHealth() retries a failed check by itself, with backoff.
+      if (!knownServer()) return setStatus('local', 'No home server. Notes are stored in this browser only.');
+      return setStatus('error', healthError() === 'network' ? 'Home server not reachable.' : 'No answer from the home server.');
+    }
     setStatus('syncing');
 
     // A new or reset server: upload everything we have.
-    if (ls.get(SERVER_ID) !== health.serverId) {
-      await db.queueAll();
-      ls.set(CURSOR, '0');
-      ls.set(SERVER_ID, health.serverId);
-    }
+    if (ls.get(SERVER_ID) !== health.serverId) await adoptServer(health.serverId);
 
     // Push the outbox in batches so the Pi never has to buffer and parse one huge request
     // (an Evernote import with inline images can be hundreds of MB). Each batch is a normal
@@ -72,7 +83,17 @@ export async function syncNow() {
     let size = ENVELOPE;
     let changed = false;
     const flush = async () => {
-      const res = await api('api/sync', { cursor: Number(ls.get(CURSOR)) || 0, changes: batch });
+      const sent = Number(ls.get(CURSOR)) || 0;
+      const res = await api('api/sync', { cursor: sent, changes: batch });
+      // The server's history is shorter than what we've seen: its data was reset. Ask its
+      // health again right after this run; a new serverId re-uploads everything.
+      if (res.cursor < sent) { recheck = true; again = true; }
+      // Optional: a server that reports its id with each sync lets a reset be noticed at once.
+      // Its answer is for a cursor it never gave us, so start over from zero.
+      if (res.serverId && res.serverId !== ls.get(SERVER_ID)) {
+        await adoptServer(res.serverId);
+        throw Object.assign(new Error('The home server was reset.'), { reset: true });
+      }
       await db.clearOutbox(entries);
       if (await applyChanges(res.changes)) changed = true;
       ls.set(CURSOR, String(res.cursor));
@@ -100,12 +121,21 @@ export async function syncNow() {
     }
     setStatus('synced', 'All changes synced with your home server.');
   } catch (err) {
+    if (err.reset) { again = true; return; } // everything is queued again; the next run uploads it
     console.warn('Sync failed', err);
+    if (err.code !== 401) recheck = true; // maybe a different or reset server: ask it again next time
     setStatus(err.code === 401 ? 'auth' : 'error', err.message);
   } finally {
     running = false;
     if (again) { again = false; setTimeout(syncNow, 200); }
   }
+}
+
+/** First contact with this server (or it was reset): upload everything we have. */
+async function adoptServer(id) {
+  await db.queueAll();
+  ls.set(CURSOR, '0');
+  ls.set(SERVER_ID, id);
 }
 
 /** UTF-8 size of a change once serialized, without allocating an encoded copy. */

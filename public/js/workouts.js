@@ -11,6 +11,55 @@ const $ = (s) => document.querySelector(s);
 const REST_OPTIONS = [0, 30, 45, 60, 75, 90, 120, 150, 180, 240, 300];
 const VIEWS = ['workout', 'timer', 'history', 'routines', 'exercises'];
 
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
+const hasIds = (...lists) => lists.every((l) => Array.isArray(l) && l.every((x) => isObj(x) && 'id' in x));
+
+/**
+ * Three-way merge of a record changed here (`local`) and by a sync (`remote`) since `base`.
+ * Field by field: whichever side changed a field wins; lists of objects with ids (entries,
+ * sets) merge item by item. A field changed on both sides keeps the local value and sets
+ * `conflict`. `updatedAt` is left to the caller.
+ */
+export function merge3(base, local, remote) {
+  let conflict = false;
+  const go = (b, l, r) => {
+    if (same(l, r)) return l;
+    if (same(l, b)) return r;
+    if (same(r, b)) return l;
+    if (hasIds(l, r, b ?? [])) {
+      const bm = new Map((b ?? []).map((x) => [x.id, x]));
+      const lm = new Map(l.map((x) => [x.id, x]));
+      const rm = new Map(r.map((x) => [x.id, x]));
+      const out = [];
+      for (const x of l) {
+        if (rm.has(x.id)) out.push(go(bm.get(x.id), x, rm.get(x.id)));
+        else if (!bm.has(x.id)) out.push(x); // added here
+        else if (!same(x, bm.get(x.id))) { conflict = true; out.push(x); } // deleted there, changed here: keep
+      }
+      for (const x of r) {
+        if (lm.has(x.id)) continue;
+        if (!bm.has(x.id)) out.push(x); // added there
+        else if (!same(x, bm.get(x.id))) { conflict = true; out.push(x); } // deleted here, changed there: keep
+      }
+      return out;
+    }
+    if (isObj(l) && isObj(r)) {
+      const bb = isObj(b) ? b : {};
+      const out = {};
+      for (const k of new Set([...Object.keys(l), ...Object.keys(r)])) {
+        if (k === 'updatedAt') continue;
+        const v = go(bb[k], l[k], r[k]);
+        if (v !== undefined) out[k] = v;
+      }
+      return out;
+    }
+    conflict = true;
+    return l;
+  };
+  return { value: go(base, local, remote), conflict };
+}
+
 export function initWorkouts(ctx) {
   const { toast, uid, settings, isVisible } = ctx;
   const pane = $('#workoutPane');
@@ -30,6 +79,9 @@ export function initWorkouts(ctx) {
     tmode: 'rest',
   };
   const saveTimers = new Map();
+  // The active workout as last stored (loaded, saved or synced): what a sync merges against when
+  // it arrives while an edit here is still waiting to be saved.
+  let activeBase = null; // { id, json }
   let exMap = new Map();
 
   /* ---------- helpers ---------- */
@@ -47,6 +99,12 @@ export function initWorkouts(ctx) {
     return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m} min`;
   };
 
+  /** A name with an icon after it that never wraps onto a line of its own: it stays with the last word. */
+  const nameWithIcon = (name, ico) => {
+    const cut = name.trimEnd().lastIndexOf(' ');
+    return `${esc(name.slice(0, cut + 1))}<span class="keep-with-icon">${esc(name.slice(cut + 1))}${ico}</span>`;
+  };
+
   /** Switch view from inside the module, keeping the URL hash and the remembered view in step. */
   function setView(view) {
     ws.view = view;
@@ -58,16 +116,23 @@ export function initWorkouts(ctx) {
     exMap = new Map(allExercises().map((e) => [e.id, e]));
   }
 
-  function save(store, rec, delay = 400) {
+  const latestRec = (id) => ws.workouts.find((w) => w.id === id) || ws.routines.find((r) => r.id === id);
+  function store(id, fallbackStore, fallback) {
+    // A sync may have merged the record into a new object meanwhile: save that one.
+    const rec = latestRec(id) || fallback;
+    if (!rec) return;
+    if (rec === active()) activeBase = { id, json: JSON.stringify(rec) };
+    db.save(ws.workouts.includes(rec) ? 'workouts' : ws.routines.includes(rec) ? 'routines' : fallbackStore, rec);
+  }
+  function save(storeName, rec, delay = 400) {
     rec.updatedAt = Date.now();
     clearTimeout(saveTimers.get(rec.id));
-    saveTimers.set(rec.id, setTimeout(() => { saveTimers.delete(rec.id); db.save(store, rec); }, delay));
+    saveTimers.set(rec.id, setTimeout(() => { saveTimers.delete(rec.id); store(rec.id, storeName, rec); }, delay));
   }
   function flushSaves() {
     for (const [id, t] of saveTimers) {
       clearTimeout(t);
-      const rec = ws.workouts.find((w) => w.id === id) || ws.routines.find((r) => r.id === id);
-      if (rec) db.save(ws.workouts.includes(rec) ? 'workouts' : 'routines', rec);
+      store(id, 'workouts');
     }
     saveTimers.clear();
   }
@@ -459,7 +524,7 @@ export function initWorkouts(ctx) {
     return `<section class="entry" data-entry="${esc(e.id)}" aria-label="${esc(ex.name)}">
       <header class="entry-head">
         <button class="entry-title" data-action="ex-info" data-id="${esc(ex.id)}" aria-label="${esc(ex.name)}: details and history">
-          <span class="entry-name">${esc(ex.name)}${icon('info', { size: 16, cls: 'entry-info' })}</span>
+          <span class="entry-name">${nameWithIcon(ex.name, icon('info', { size: 16, cls: 'entry-info' }))}</span>
           ${sub ? `<span class="muted small">${esc(sub)}</span>` : ''}
         </button>
         <button class="rest-chip" data-action="rest-menu" aria-label="Rest timer after each set: ${e.rest ? fmtClock(e.rest * 1000) : 'off'}" title="Rest timer after each set" aria-haspopup="menu" aria-expanded="false">${icon('timer', { size: 16 })}<span>${restText(e.rest)}</span></button>
@@ -1068,6 +1133,7 @@ export function initWorkouts(ctx) {
       case 'edit-routine': {
         const r = ws.routines.find((x) => x.id === id);
         ws.draft = JSON.parse(JSON.stringify(r));
+        ws.draftBase = JSON.parse(JSON.stringify(r)); // to merge with changes synced while editing
         return render();
       }
       case 'copy-routine': {
@@ -1117,14 +1183,30 @@ export function initWorkouts(ctx) {
         if (!d.name.trim()) return toast('Give your routine a name.');
         if (!d.items.length) return toast('Add at least one exercise.');
         const now = Date.now();
-        const r = { id: d.id, name: d.name.trim(), description: d.description || '', items: d.items.map((it) => ({ exerciseId: it.exerciseId, sets: Math.max(1, num(it.sets) || 1), target: num(it.target) ?? '', rest: num(it.rest) ?? 0 })), createdAt: d.createdAt || now, updatedAt: now };
+        let r = { id: d.id, name: d.name.trim(), description: d.description || '', items: d.items.map((it) => ({ exerciseId: it.exerciseId, sets: Math.max(1, num(it.sets) || 1), target: num(it.target) ?? '', rest: num(it.rest) ?? 0 })), createdAt: d.createdAt || now, updatedAt: now };
+        // Changed on another device while this draft was open: keep its changes to the fields
+        // not edited here. If both changed the same field, theirs is kept as a separate routine.
+        const base = d.isNew ? null : ws.draftBase;
+        const latest = base && (await db.get('routines', d.id));
+        let copied = false;
+        if (latest && (latest.updatedAt || 0) !== (base.updatedAt || 0)) {
+          const { value, conflict } = merge3(base, r, latest);
+          r = { ...value, id: d.id, updatedAt: Math.max(now, (latest.updatedAt || 0) + 1) };
+          if (conflict) {
+            const copy = { ...latest, id: uid(), name: `${latest.name} (conflicting copy from ${new Date(latest.updatedAt || now).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })})`, createdAt: now, updatedAt: now };
+            ws.routines = ws.routines.filter((x) => x.id !== copy.id).concat(copy);
+            await db.save('routines', copy);
+            copied = true;
+          }
+        }
         ws.routines = ws.routines.filter((x) => x.id !== r.id).concat(r);
         await db.save('routines', r);
         ws.draft = null;
-        toast('Routine saved');
+        ws.draftBase = null;
+        toast(copied ? 'Routine saved. It was also changed on another device; that version is kept as a copy.' : 'Routine saved', copied ? 6000 : undefined);
         return render();
       }
-      case 'cancel-draft': ws.draft = null; return render();
+      case 'cancel-draft': ws.draft = null; ws.draftBase = null; return render();
       // library
       case 'lib-cat': ws.lib.cat = id; return render();
       case 'new-exercise': return openNewExercise();
@@ -1278,13 +1360,26 @@ export function initWorkouts(ctx) {
   /* ---------- public ---------- */
   async function reload() {
     const [workouts, routinesList, custom] = await Promise.all([db.all('workouts'), db.all('routines'), db.all('exercises')]);
-    // Keep unsaved edits to the active workout if one is pending.
+    // Unsaved edits to the active workout (a save still waiting): merge them field by field with
+    // what the sync brought, so neither side's sets or notes are lost. The save then writes that.
     const pendingActive = active() && saveTimers.has(active().id) ? active() : null;
     const fixW = (w) => ({ name: 'Workout', notes: '', startedAt: w.createdAt || 0, ...w, entries: (Array.isArray(w.entries) ? w.entries : []).map((e) => ({ rest: 0, ...e, sets: Array.isArray(e.sets) ? e.sets : [] })) });
-    ws.workouts = workouts.map((w) => (pendingActive && w.id === pendingActive.id ? pendingActive : fixW(w)));
+    ws.workouts = workouts.map((w) => {
+      const fresh = fixW(w);
+      if (!pendingActive || w.id !== pendingActive.id) return fresh;
+      if (fresh.updatedAt === pendingActive.updatedAt || activeBase?.id !== w.id) return pendingActive;
+      const { value } = merge3(JSON.parse(activeBase.json), pendingActive, fresh);
+      return { ...value, updatedAt: Math.max(Date.now(), (fresh.updatedAt || 0) + 1) };
+    });
     ws.routines = routinesList.map((r) => ({ name: 'Routine', ...r, items: Array.isArray(r.items) ? r.items : [] }));
     ws.custom = custom.filter((e) => e.name).map((e) => ({ category: 'machine', equipment: '', type: 'strength', ...e, muscles: Array.isArray(e.muscles) ? e.muscles : [] }));
     rebuildMap();
+    const a = active();
+    if (a && !saveTimers.has(a.id)) activeBase = { id: a.id, json: JSON.stringify(a) };
+    else if (a && pendingActive?.id === a.id) {
+      const stored = workouts.find((w) => w.id === a.id);
+      if (stored) activeBase = { id: a.id, json: JSON.stringify(fixW(stored)) };
+    }
     const focused = document.activeElement;
     const typing = pane.contains(focused) && focused.matches('input, textarea');
     if (isVisible() && !typing) render();

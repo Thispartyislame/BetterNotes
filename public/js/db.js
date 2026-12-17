@@ -80,6 +80,30 @@ export const db = {
     notify();
   },
 
+  /**
+   * Read-modify-write one record in a single transaction, so nothing (a sync, another tab) can
+   * write in between. `fn(current)` runs synchronously with the stored record (or undefined)
+   * and returns the record(s) to save in the same store, or null to write nothing. Resolves
+   * with what `fn` returned.
+   */
+  async update(store, id, fn) {
+    let result = null;
+    await tx([store, 'outbox'], 'readwrite', (t) => {
+      const s = t.objectStore(store);
+      const o = t.objectStore('outbox');
+      s.get(id).onsuccess = (e) => {
+        result = fn(e.target.result);
+        if (!result) return;
+        for (const item of arr(result)) {
+          s.put(item);
+          o.put({ key: `${store}:${item.id}`, store, id: item.id, deleted: false, ts: nextStamp() });
+        }
+      };
+    });
+    if (result) notify();
+    return result;
+  },
+
   /** Delete one or many records and queue the deletions for sync. */
   async remove(store, ids) {
     ids = arr(ids);

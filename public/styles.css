@@ -431,6 +431,7 @@ button:disabled { opacity: .35; cursor: default; }
 .entry-title { flex: 1; text-align: left; padding: 4px 6px; margin: -4px 0 0 -6px; display: flex; flex-direction: column; min-width: 0; border-radius: 8px; }
 .entry-name { font-weight: 650; font-size: 16px; color: var(--text); line-height: 1.35; }
 svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; color: var(--muted); }
+.keep-with-icon { white-space: nowrap; }
 .rest-chip {
   flex: none; display: inline-flex; align-items: center; gap: 5px; min-height: 36px; padding: 0 12px; border-radius: 18px;
   background: var(--chip-bg); color: var(--text); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap;
@@ -607,6 +608,8 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
   #app[data-mode="workouts"][data-pane="sidebar"] #workoutPane { display: none; }
   .wk-topbar { display: flex; align-items: center; gap: 8px; padding: calc(8px + env(safe-area-inset-top)) 12px 8px; border-bottom: 1px solid var(--border); background: var(--bg); font-weight: 600; }
   .wk-content { padding: 14px 16px calc(32px + var(--overlay-clear)); }
+  /* Room below Finish workout so an Undo toast (over the tabs and the timer bar) never covers it. */
+  .wk-content:has(.wk-finish) { padding-bottom: calc(96px + var(--overlay-clear)); }
   .wk-head { top: -14px; }
   .wk-tabs {
     display: grid; grid-template-columns: repeat(5, 1fr); border-top: 1px solid var(--border); background: var(--bg);
@@ -848,8 +851,13 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
   #sortSelect, .nb-select select { min-height: 44px; }
   /* The × on a tag chip stays small to look at, with a 44px hit area around it. */
   .chip button { min-height: 0; }
-  .chip button::after { content: ''; position: absolute; inset: -11px -8px; }
-  .tag-add #tagInput { min-height: 40px; }
+  .chip button::after { content: ''; position: absolute; inset: -12px; }
+  .tag-add #tagInput { min-height: 44px; }
+  /* Text fields: 44px tall for a finger, without changing the desktop layout. */
+  .title-input, .text-input, #search, .draft-row input, .draft-row select { min-height: 44px; }
+  .toggle-row label { min-height: 44px; padding: 0 12px; }
+  /* The seek bar keeps its thin track; the input around it is a 44px tall hit area. */
+  .bk-seek input { height: 44px; }
   .toast-action { min-height: 44px; }
   .timer-bar button { min-width: 44px; }
   .rest-chip, .chip-btn, .set-num, .t-quiet, .add-set, .wk-name { min-height: 44px; }

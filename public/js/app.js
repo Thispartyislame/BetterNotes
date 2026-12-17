@@ -34,8 +34,16 @@ const state = {
 let saveTimer = null;
 let workouts = null;
 let books = null;
-let dirty = false;
 let savedRange = null;
+// Unsaved edits to the open note, per field. A sync can change the same note underneath us;
+// only the fields edited here are written back, so a remote change to another field survives.
+let edits = { title: false, body: false };
+const hasEdits = () => edits.title || edits.body;
+// What each open (or just closed, still saving) note looked like in storage when it was opened,
+// last saved or refreshed from a sync: a field that differs from this was changed elsewhere.
+const bases = new Map(); // id -> { title, content, updatedAt }
+const pending = new Map(); // id -> { saves, title, body }: captured edits not written yet
+let saving = Promise.resolve(); // saves run one after another
 const channel = 'BroadcastChannel' in window ? new BroadcastChannel('betternotes') : null;
 
 const current = () => state.notes.find((n) => n.id === state.currentId) || null;
@@ -130,7 +138,7 @@ async function persist(note) {
     toast('Could not save. Your browser storage may be full.', 5000);
     return false;
   }
-  if (note.id === state.currentId && !dirty) setStatus('saved');
+  if (note.id === state.currentId && !hasEdits()) setStatus('saved');
   return true;
 }
 
@@ -141,35 +149,159 @@ function setStatus(s) {
   renderStatus();
 }
 
-function scheduleSave() {
+function scheduleSave(field = 'body') {
   if (!current() || current().trashed) return;
-  dirty = true;
+  edits[field] = true;
   setStatus('editing');
   clearTimeout(saveTimer);
   saveTimer = setTimeout(flushSave, 600);
 }
 
-async function flushSave() {
-  clearTimeout(saveTimer);
-  if (!dirty) return;
-  dirty = false;
-  const n = current();
-  if (!n) return;
-  n.title = titleInput.value.trim();
-  n.content = editor.innerHTML;
-  n.text = editor.innerText.trim();
-  n.updatedAt = Date.now();
-  const p = persist(n);
-  renderList();
-  renderMeta(n);
-  await p;
+const setBase = (n) => bases.set(n.id, { title: n.title, content: n.content, updatedAt: n.updatedAt });
+
+/** Show the open note's unsaved title and body in its list entry. */
+function showLocalEdits(n) {
+  if (n.id !== state.currentId) return;
+  if (edits.title) n.title = titleInput.value.trim();
+  if (edits.body) { n.content = editor.innerHTML; n.text = editor.innerText.trim(); }
 }
 
-async function touch(n) {
-  n.updatedAt = Date.now();
-  await persist(n);
+/**
+ * Save the open note's edited fields. What's on screen is captured right away (the caller may
+ * open another note next); the write is queued behind any save still running.
+ */
+function flushSave() {
+  clearTimeout(saveTimer);
+  const n = current();
+  if (!n) edits = { title: false, body: false };
+  if (!n || !hasEdits()) return saving;
+  const job = { id: n.id };
+  if (edits.title) job.title = titleInput.value.trim();
+  if (edits.body) { job.content = editor.innerHTML; job.text = editor.innerText.trim(); }
+  edits = { title: false, body: false };
+  Object.assign(n, job);
+  renderList();
+  markPending(job, 1);
+  saving = saving.then(() => writeEdits(job, n)).catch((err) => console.error(err));
+  return saving;
+}
+
+/** Count fields captured for saving but not written yet: a sync must not replace them on screen. */
+function markPending(job, d) {
+  const p = pending.get(job.id) || { saves: 0, title: 0, body: 0 };
+  p.saves += d;
+  if ('title' in job) p.title += d;
+  if ('content' in job) p.body += d;
+  if (p.saves > 0) return pending.set(job.id, p);
+  pending.delete(job.id);
+  if (job.id !== state.currentId) bases.delete(job.id);
+}
+
+const busy = (id, field) => edits[field] || !!pending.get(id)?.[field];
+
+/** Write a captured edit over the latest stored version of the note, field by field. */
+async function writeEdits(job, mem) {
+  let out;
+  try { out = await storeEdits(job, mem); } finally { markPending(job, -1); }
+  if (!out) return;
+  // Refresh the in-memory copy (whichever object the list holds now) without losing newer typing.
+  const now = state.notes.find((x) => x.id === job.id);
+  if (!now) return;
+  Object.assign(now, out);
+  if (job.id === state.currentId) refreshOpenNote(now); // also shows fields changed by a sync meanwhile
+  renderList();
+}
+
+async function storeEdits(job, mem) {
+  let copy = null;
+  // One transaction reads the latest stored version and writes the merge, so a sync landing in
+  // between can't be overwritten, and it starts at once (this also runs from pagehide).
+  const written = await writeNote(job.id, (stored) => {
+    // Gone from storage: deleted here (blank note discarded, deleted forever) means drop the
+    // edit; deleted by a sync while it was being edited means keep it, so nothing is lost.
+    if (!stored && !state.notes.some((x) => x.id === job.id)) return null;
+    const latest = stored ? fixNote(stored) : { ...mem };
+    if (!bases.has(job.id)) setBase(latest);
+    const base = bases.get(job.id);
+    const out = { ...latest };
+    let conflict = false;
+    if ('title' in job) {
+      if (latest.title !== base.title && latest.title !== job.title) conflict = true;
+      out.title = job.title;
+    }
+    if ('content' in job) {
+      if (latest.content !== base.content && latest.content !== job.content) conflict = true;
+      out.content = job.content;
+      out.text = job.text;
+    }
+    out.updatedAt = Math.max(Date.now(), (latest.updatedAt || 0) + 1);
+    if (conflict) copy = conflictingCopy(latest);
+    return copy ? [out, copy] : out;
+  });
+  if (!written) return null;
+  const out = copy ? written[0] : written;
+  if (copy) {
+    state.notes.push(copy);
+    toast('This note was also changed on another device. Their version is kept as a separate note.', 6000);
+  }
+  // Only the fields written here move the base; another field changed by a sync is still to be
+  // shown (refreshOpenNote), and moves it then.
+  const base = bases.get(job.id);
+  if (base && 'title' in job) base.title = out.title;
+  if (base && 'content' in job) base.content = out.content;
+  return out;
+}
+
+/** db.update for a note, with the same error handling and status as persist(). */
+async function writeNote(id, fn) {
+  let written;
+  try {
+    written = await db.update('notes', id, fn);
+  } catch (err) {
+    console.error(err);
+    setStatus('failed');
+    toast('Could not save. Your browser storage may be full.', 5000);
+    return null;
+  }
+  if (!written) return null;
+  channel?.postMessage('changed');
+  if (id === state.currentId && !hasEdits()) setStatus('saved');
+  return written;
+}
+
+/** The same field was changed here and on another device: theirs is kept as a separate note. */
+function conflictingCopy(theirs) {
+  const now = Date.now();
+  return {
+    ...theirs,
+    id: uid(),
+    title: `${theirs.title || 'Untitled'} (conflicting copy from ${fmtFull(theirs.updatedAt || now)})`,
+    tags: [...theirs.tags],
+    pinned: false,
+    trashed: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+/**
+ * Change some fields of a note (pin, tags, notebook, trash) on top of its latest stored
+ * version, so a stale in-memory copy never overwrites newer synced fields.
+ * `patch(latest)` returns the fields to change.
+ */
+async function patchNote(n, patch) {
+  await flushSave();
+  const out = await writeNote(n.id, (stored) => {
+    const latest = stored ? fixNote(stored) : n;
+    return { ...latest, ...patch(latest), updatedAt: Math.max(Date.now(), (latest.updatedAt || 0) + 1) };
+  });
+  if (!out) return n;
+  const mem = state.notes.find((x) => x.id === n.id);
+  if (mem) { Object.assign(mem, out); showLocalEdits(mem); }
+  else state.notes.push(out);
   render();
-  if (n.id === state.currentId) renderEditorChrome(n);
+  if (n.id === state.currentId) renderEditorChrome(mem || out);
+  return mem || out;
 }
 
 function isBlank(n) {
@@ -177,7 +309,8 @@ function isBlank(n) {
 }
 
 async function discardIfBlank(n) {
-  if (n && !n.trashed && isBlank(n)) {
+  await saving; // its last edit may still be on the way to storage
+  if (n && n.id !== state.currentId && !n.trashed && isBlank(n)) {
     state.notes = state.notes.filter((x) => x.id !== n.id);
     await db.remove('notes', n.id);
   }
@@ -332,6 +465,9 @@ function openNote(id) {
   if (prev && prev.id !== id) discardIfBlank(prev);
   const n = state.notes.find((x) => x.id === id);
   if (!n) return closeEditor();
+  if (prev && prev.id !== id && !pending.has(prev.id)) bases.delete(prev.id);
+  // While a save of this note is still on its way, the base it sets when done is the right one.
+  if (!pending.has(id)) setBase(n);
   state.currentId = id;
   $('#emptyState').hidden = true;
   $('#editorWrap').hidden = false;
@@ -362,6 +498,7 @@ function openNote(id) {
 
 function closeEditor() {
   flushSave();
+  if (state.currentId && !pending.has(state.currentId)) bases.delete(state.currentId);
   state.currentId = null;
   $('#editorWrap').hidden = true;
   $('#emptyState').hidden = false;
@@ -402,9 +539,7 @@ async function trashNote(n) {
   if (!n) return;
   await flushSave();
   const wasPinned = n.pinned;
-  n.trashed = true;
-  n.pinned = false;
-  await touch(n);
+  await patchNote(n, () => ({ trashed: true, pinned: false }));
   closeEditor();
   undoToast = toast('Moved to trash', {
     action: 'Undo',
@@ -412,20 +547,17 @@ async function trashNote(n) {
       // Deleted for good in the meantime (Empty trash, another device): nothing to bring back.
       const back = state.notes.find((x) => x.id === n.id); // a sync may have swapped the object
       if (!back || !back.trashed) return;
-      back.trashed = false;
-      back.pinned = wasPinned;
-      if (!state.notebooks.some((nb) => nb.id === back.notebookId)) back.notebookId = defaultNotebookId();
-      await touch(back);
+      await patchNote(back, (l) => ({ trashed: false, pinned: wasPinned, notebookId: validNotebook(l.notebookId) }));
       openNote(back.id);
       toast('Note restored');
     },
   });
 }
 
+const validNotebook = (id) => (state.notebooks.some((b) => b.id === id) ? id : defaultNotebookId());
+
 async function restoreNote(n) {
-  n.trashed = false;
-  if (!state.notebooks.some((b) => b.id === n.notebookId)) n.notebookId = defaultNotebookId();
-  await touch(n);
+  await patchNote(n, (l) => ({ trashed: false, notebookId: validNotebook(l.notebookId) }));
   openNote(n.id);
   toast('Note restored');
 }
@@ -537,17 +669,13 @@ async function addTag(raw) {
   const existing = [...new Set(state.notes.flatMap((x) => x.tags))].find((t) => t.toLowerCase() === tag.toLowerCase());
   const final = existing || tag;
   if (n.tags.includes(final)) return;
-  await flushSave();
-  n.tags.push(final);
-  await touch(n);
+  await patchNote(n, (l) => ({ tags: l.tags.includes(final) ? l.tags : [...l.tags, final] }));
 }
 
 async function removeTag(tag) {
   const n = current();
   if (!n) return;
-  await flushSave();
-  n.tags = n.tags.filter((t) => t !== tag);
-  await touch(n);
+  await patchNote(n, (l) => ({ tags: l.tags.filter((t) => t !== tag) }));
 }
 
 /* ---------------- Editor ---------------- */
@@ -802,6 +930,18 @@ function noteToMarkdown(n) {
         }
         ctx.list.pop();
         s += depth ? '' : '\n';
+      } else if (tag === 'TABLE') {
+        // GFM table: the first row is the header. Cells are one line each, so line breaks
+        // inside a cell become <br> and a literal | is escaped.
+        const rows = [...c.querySelectorAll('tr')]
+          .filter((tr) => tr.closest('table') === c)
+          .map((tr) => [...tr.children].filter((td) => td.tagName === 'TD' || td.tagName === 'TH')
+            .map((td) => walk(td, { list: [] }).trim().replace(/\s*\n\s*/g, '\n').replace(/\n+/g, '<br>').replace(/\|/g, '\\|')));
+        const cols = Math.max(0, ...rows.map((r) => r.length));
+        if (cols) {
+          const line = (r) => `| ${Array.from({ length: cols }, (_, i) => r[i] || ' ').join(' | ')} |`;
+          s += `\n\n${[line(rows[0]), line(Array(cols).fill('---')), ...rows.slice(1).map(line)].join('\n')}\n\n`;
+        }
       } else s += inner();
     }
     return s;
@@ -898,7 +1038,7 @@ async function importFiles(files) {
         total += notes.length;
       }
     } catch (err) {
-      console.error(err);
+      console.warn('Import failed', err);
       toast(`Could not import ${file.name}: ${err.message}`, 5000);
       return render();
     }
@@ -994,7 +1134,7 @@ function bindEvents() {
   $('#sortSelect').value = state.sort;
   $('#sortSelect').addEventListener('change', (e) => { state.sort = e.target.value; store.set('bn.sort', state.sort); renderList(); });
 
-  titleInput.addEventListener('input', scheduleSave);
+  titleInput.addEventListener('input', () => scheduleSave('title'));
   titleInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); editor.focus(); }
   });
@@ -1002,18 +1142,16 @@ function bindEvents() {
   $('#notebookSelect').addEventListener('change', async (e) => {
     const n = current();
     if (!n) return;
-    await flushSave();
-    n.notebookId = e.target.value;
-    store.set('bn.defaultNb', n.notebookId);
-    await touch(n);
+    const notebookId = e.target.value;
+    store.set('bn.defaultNb', notebookId);
+    await patchNote(n, () => ({ notebookId }));
   });
 
   $('#pinBtn').addEventListener('click', async () => {
     const n = current();
     if (!n) return;
-    await flushSave();
-    n.pinned = !n.pinned;
-    await touch(n);
+    const pinned = !n.pinned;
+    await patchNote(n, () => ({ pinned }));
   });
 
   const noteAction = async (act) => {
@@ -1227,17 +1365,51 @@ async function reloadFromDB() {
   const [rawNotes, notebooks] = await Promise.all([db.all('notes'), db.all('notebooks')]);
   const notes = rawNotes.map(fixNote);
   const open = current();
-  const fresh = open && notes.find((n) => n.id === open.id);
-  if (open && dirty && fresh) Object.assign(fresh, { title: open.title, content: open.content, text: open.text });
+  let fresh = open && notes.find((n) => n.id === open.id);
+  // Deleted elsewhere while there are unsaved edits here: keep it, the next save brings it back.
+  if (open && !fresh && (hasEdits() || pending.has(open.id))) notes.push((fresh = open));
   state.notes = notes;
   state.notebooks = notebooks;
-  render();
-  if (open && !dirty) {
-    if (!fresh) closeEditor();
-    else if (fresh.updatedAt !== open.updatedAt && document.activeElement !== editor && document.activeElement !== titleInput) openNote(fresh.id);
+  if (open && fresh && fresh !== open) {
+    if (fresh.trashed !== open.trashed && !hasEdits()) openNote(fresh.id); // read-only state changed
+    else refreshOpenNote(fresh);
   }
+  render();
+  if (open && !fresh) closeEditor();
   await workouts.reload();
   await books.reload();
+}
+
+/**
+ * A sync changed the open note: update the fields not being edited here, in place, keeping
+ * the caret and scroll. Fields with unsaved edits keep them; the save merges field by field.
+ */
+function refreshOpenNote(fresh) {
+  const base = bases.get(fresh.id);
+  if (base) {
+    if (!busy(fresh.id, 'title') && fresh.title !== base.title) {
+      if (titleInput.value.trim() !== fresh.title) {
+        const focused = document.activeElement === titleInput;
+        const [a, b] = [titleInput.selectionStart, titleInput.selectionEnd];
+        titleInput.value = fresh.title;
+        if (focused) titleInput.setSelectionRange(Math.min(a, fresh.title.length), Math.min(b, fresh.title.length));
+      }
+      base.title = fresh.title;
+    }
+    if (!busy(fresh.id, 'body') && fresh.content !== base.content) {
+      const scroller = $('#editorScroll');
+      const top = scroller.scrollTop;
+      const caret = document.activeElement === editor ? caretOffset() : null;
+      editor.innerHTML = fresh.content || '';
+      savedRange = null;
+      if (caret != null) setCaretOffset(caret);
+      scroller.scrollTop = top;
+      base.content = fresh.content;
+    }
+    base.updatedAt = fresh.updatedAt;
+  }
+  showLocalEdits(fresh);
+  renderEditorChrome(fresh);
 }
 
 /* ---------------- Modes & routing ---------------- */
@@ -1302,6 +1474,7 @@ function saveSetting(e) {
     if (v.trim() === getToken()) return;
     setToken(v.trim());
     syncNow();
+    books.refreshServer(); // the library also needs the password
   } else return;
   if (el.name === 'units' || el.name === 'rest') workouts.render();
   if (el.name === 'skipBack' || el.name === 'skipFwd') books.render();
@@ -1358,6 +1531,8 @@ function renderStatus() {
 }
 
 function renderSyncStatus(st) {
+  // The password works now (entered here or changed on the server): load what it was hiding.
+  if (syncSt.status === 'auth' && st.status === 'synced') books?.refreshServer();
   syncSt = { status: st.status, message: st.message || '' };
   renderStatus();
 }
