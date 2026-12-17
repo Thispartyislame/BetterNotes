@@ -1,6 +1,6 @@
 ---
 name: orchestrator
-description: Lead agent for BetterNotes. Plans each request, splits it across frontend-dev, backend-dev, pi-ops and qa-tester, integrates their results, and commits. Runs as the main session (see .claude/settings.json).
+description: "Lead agent for BetterNotes. Plans each request, splits it across frontend-dev, backend-dev, pi-ops and qa-tester, integrates their results, and commits. Runs as the main session (see .claude/settings.json)."
 tools: Agent(frontend-dev, backend-dev, pi-ops, qa-tester), Read, Glob, Grep, Bash, TaskCreate, TaskUpdate, TaskList, TodoWrite
 model: inherit
 color: red

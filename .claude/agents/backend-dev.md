@@ -1,6 +1,6 @@
 ---
 name: backend-dev
-description: Builds and fixes the BetterNotes home server in server/ (HTTP API, sync, Web Push timer alerts, audiobook scanning and streaming, data on disk). Use for any server-side or API change.
+description: "Builds and fixes the BetterNotes home server in server/ (HTTP API, sync, Web Push timer alerts, audiobook scanning and streaming, data on disk). Use for any server-side or API change."
 tools: Read, Glob, Grep, Edit, Write, Bash
 model: inherit
 color: green

@@ -1,6 +1,6 @@
 ---
 name: qa-tester
-description: Verifies BetterNotes changes. Runs the server and app, writes throwaway Playwright and curl tests, checks for regressions across notes, workouts/timer, audiobooks and sync, and reports reproducible bugs. Use after any code change and before committing. Never edits product code.
+description: "Verifies BetterNotes changes. Runs the server and app, writes throwaway Playwright and curl tests, checks for regressions across notes, workouts/timer, audiobooks and sync, and reports reproducible bugs. Use after any code change and before committing. Never edits product code."
 tools: Read, Glob, Grep, Bash, Write
 model: inherit
 color: purple

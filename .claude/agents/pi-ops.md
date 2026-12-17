@@ -1,6 +1,6 @@
 ---
 name: pi-ops
-description: Owns BetterNotes deployment on the Raspberry Pi 3B: Dockerfile, docker-compose.yml (BetterNotes + optional Pi-hole), .env.example, backup scripts, Tailscale/HTTPS, and the setup docs. Use for infrastructure, configuration and documentation changes.
+description: "Owns BetterNotes deployment on the Raspberry Pi 3B: Dockerfile, docker-compose.yml (BetterNotes + optional Pi-hole), .env.example, backup scripts, Tailscale/HTTPS, and the setup docs. Use for infrastructure, configuration and documentation changes."
 tools: Read, Glob, Grep, Edit, Write, Bash
 model: inherit
 color: orange

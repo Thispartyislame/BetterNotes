@@ -1,6 +1,6 @@
 ---
 name: frontend-dev
-description: Builds and fixes the BetterNotes web app in public/ (notes, workouts, set timer, audiobook player, styles, service worker, IndexedDB and sync client). Use for any UI or browser-side change.
+description: "Builds and fixes the BetterNotes web app in public/ (notes, workouts, set timer, audiobook player, styles, service worker, IndexedDB and sync client). Use for any UI or browser-side change."
 tools: Read, Glob, Grep, Edit, Write, Bash
 model: inherit
 color: blue
