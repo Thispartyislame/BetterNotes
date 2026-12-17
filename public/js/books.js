@@ -38,7 +38,7 @@ function fmtLeft(s) {
   if (m < 1) return '< 1 min left';
   return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m left` : `${m} min left`;
 }
-const fmtDur = (s) => { const m = Math.round(s / 60); return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m} min`; };
+const fmtDur = (s) => { const m = Math.round(s / 60); if (m < 1) return '< 1 min'; return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m} min`; };
 const fmtSpeed = (r) => `${Number(r.toFixed(2))}×`;
 const fmtSize = (n) => (n < 1048576 ? `${Math.round(n / 1024)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(0)} MB` : `${(n / 1073741824).toFixed(1)} GB`);
 const svg = (body, extra = '') => `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"${extra}>${body}</svg>`;
@@ -616,7 +616,9 @@ export function initBooks(ctx) {
     const p = prog(b.id);
     const playing = cur?.book.id === b.id && !audio.paused;
     const started = isStarted(b.id);
-    const status = p?.finished ? '✓ Finished' : started ? (s.left != null ? fmtLeft(s.left) : `${Math.round(s.frac * 100)}%`) : s.total ? fmtDur(s.total) : 'New';
+    // Same format for every book: the percentage always, plus time left once the length is known.
+    const pct = `${Math.max(1, Math.round(s.frac * 100))}%`;
+    const status = p?.finished ? '✓ Finished' : started ? (s.left != null ? `${pct} · ${fmtLeft(s.left)}` : pct) : s.total ? `New · ${fmtDur(s.total)}` : 'New';
     return { s, playing, started, status, sig: `${playing}|${started}|${status}|${s.frac.toFixed(3)}|${b.title}|${b.author}` };
   }
 
