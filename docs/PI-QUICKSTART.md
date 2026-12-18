@@ -53,7 +53,11 @@ SSH back in, then check Docker works: `docker run --rm hello-world`
 ## 4. Set up the USB stick (optional)
 1. **On your laptop:** keep the stick **exFAT** (FAT32 can't hold files over 4 GB). Put one folder per book on it
    (or one `.m4b` file per book), optionally inside author folders. Eject it, then plug it into the Pi.
-2. **On the Pi:** find its UUID:
+   **Easiest, once BetterNotes is installed (steps 5 and 6):** after copying books onto the stick and plugging it in, run
+   `cd ~/BetterNotes && git pull && ./scripts/usb-books.sh` and answer its questions. It does the rest of this
+   step and the `.env` lines for you. Setting up from scratch? Either do the manual steps below now, or skip this step
+   and run the script after step 6.
+2. **On the Pi (manual way):** find its UUID:
 
 ```bash
 lsblk -f        # the stick is usually sda1; note its UUID, e.g. 6A1B-2C3D

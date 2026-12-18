@@ -270,6 +270,19 @@ the stick. Your notes, workouts, listening positions and backups stay on the SD 
 > a stick that gets pulled out regularly, formatted for a laptop (exFAT/FAT32), can't keep Linux file
 > permissions and is easily damaged if it's removed while being written to.
 
+> **Easiest:** after copying books onto the stick (13.1) and plugging it into the Pi, run
+>
+> ```bash
+> cd ~/BetterNotes && git pull && ./scripts/usb-books.sh
+> ```
+>
+> It finds the stick, asks you to confirm it (answer `y`), asks for your password, then does 13.2 to 13.4 for you:
+> it mounts the stick read-only at `/mnt/usb/stick`, sets the three `.env` lines and restarts BetterNotes. It never
+> formats or writes to the stick, backs up `/etc/fstab` first, and is safe to run again (for example with a new stick,
+> or to upgrade from the older `/mnt/audiobooks` setup). It ends with `BetterNotes says:` and a line like
+> `Audiobooks: 12 found in /audiobooks/stick`. Several USB drives plugged in? It lists them and asks for a number.
+> The manual steps below do the same thing, if you prefer them or the script stops with a message you can't fix.
+
 Good to know first:
 - A flash stick runs fine on the Pi's own power. If the Pi ever shows a lightning-bolt or "under-voltage"
   warning, run `vcgencmd get_throttled`: `throttled=0x0` is good; anything else means use the official 2.5 A supply.

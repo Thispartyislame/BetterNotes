@@ -84,7 +84,8 @@ choose, and your listening position syncs, so you can stop on your phone and car
 3. In the app, open **Books** and press **Refresh** after copying in new books (it also rescans by itself every minute or so).
 
 **Books on a USB stick instead?** If you'd rather load books from your laptop (pull the stick, copy, plug it back in),
-follow [PI-3B-SETUP.md → 13. Audiobooks on a USB stick](PI-3B-SETUP.md#13-audiobooks-on-a-usb-stick). It works on any Pi.
+follow [PI-3B-SETUP.md → 13. Audiobooks on a USB stick](PI-3B-SETUP.md#13-audiobooks-on-a-usb-stick). It works on any Pi;
+`./scripts/usb-books.sh` does the setup in one command.
 The stick is mounted read-only and only holds audiobooks; BetterNotes' own data and backups stay on the SD card.
 Don't rename a book's folder after you've started it, or you'll lose your place in that book.
 
