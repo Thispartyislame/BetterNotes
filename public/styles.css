@@ -23,6 +23,8 @@
   --rest: #2f74b5;  /* rest phase of the timer */
   --prep: #a8740f;  /* get-ready phase */
   --warn-text: #8a5d00;
+  --pr: #8a5d00;      /* personal records: text and marks, >=4.5:1 on --pr-soft and --bg */
+  --pr-soft: #fbefd2;
   --code-bg: #f1f3f2;
   --shadow: 0 8px 24px rgba(0, 0, 0, .12);
   /* The floating timer: a raised dark surface in both themes, with an edge that holds 3:1 against the page. */
@@ -44,7 +46,7 @@
     --bg: #171b1a; --bg-soft: #1e2321; --hover: #242a28; --sidebar: #111514; --sidebar-text: #d7dedb; --sidebar-muted: #a9b4b0;
     --sidebar-hover: #1d2422; --sidebar-active: #26302d; --text: #e4e9e7; --muted: #9ea9a5; --border: #2c3331; --border-strong: #6b7571;
     --accent: #4cb985; --accent-hover: #5cc794; --on-accent: #0b1a12; --accent-soft: #1b3328; --mark: #6b5d12; --code-bg: #232927;
-    --chip-bg: #2a312f; --danger: #f07272; --on-danger: #1f0b0b; --rest: #5fa3e6; --prep: #e0ad45; --warn-text: #e0ad45;
+    --chip-bg: #2a312f; --danger: #f07272; --on-danger: #1f0b0b; --rest: #5fa3e6; --prep: #e0ad45; --warn-text: #e0ad45; --pr: #e8b54e; --pr-soft: #3a2f12;
     --shadow: 0 8px 24px rgba(0, 0, 0, .5); color-scheme: dark; --timer-bg: #2b3431; --timer-border: #6b7773;
   }
 }
@@ -52,7 +54,7 @@
   --bg: #171b1a; --bg-soft: #1e2321; --hover: #242a28; --sidebar: #111514; --sidebar-text: #d7dedb; --sidebar-muted: #a9b4b0;
     --sidebar-hover: #1d2422; --sidebar-active: #26302d; --text: #e4e9e7; --muted: #9ea9a5; --border: #2c3331; --border-strong: #6b7571;
     --accent: #4cb985; --accent-hover: #5cc794; --on-accent: #0b1a12; --accent-soft: #1b3328; --mark: #6b5d12; --code-bg: #232927;
-    --chip-bg: #2a312f; --danger: #f07272; --on-danger: #1f0b0b; --rest: #5fa3e6; --prep: #e0ad45; --warn-text: #e0ad45;
+    --chip-bg: #2a312f; --danger: #f07272; --on-danger: #1f0b0b; --rest: #5fa3e6; --prep: #e0ad45; --warn-text: #e0ad45; --pr: #e8b54e; --pr-soft: #3a2f12;
     --shadow: 0 8px 24px rgba(0, 0, 0, .5); color-scheme: dark; --timer-bg: #2b3431; --timer-border: #6b7773;
 }
 
@@ -457,7 +459,7 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
 .prev-line { margin: 6px 0 2px; }
 .sets { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
 /* Set number (opens the set's menu) · inputs · [timed: start] · done. Remove lives in the menu, away from ✓. */
-.set-row { display: grid; grid-template-columns: 48px repeat(var(--cols), minmax(0, 1fr)) 52px; gap: 8px; align-items: center; padding: 3px 4px; border-radius: 10px; }
+.set-row { position: relative; display: grid; grid-template-columns: 48px repeat(var(--cols), minmax(0, 1fr)) 52px; gap: 8px; align-items: center; padding: 3px 4px; border-radius: 10px; }
 .sets.timed .set-row { grid-template-columns: 48px repeat(var(--cols), minmax(0, 1fr)) 44px 52px; }
 .set-head { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; text-align: center; }
 .set-num { display: inline-flex; align-items: center; justify-content: center; gap: 1px; height: 40px; padding: 0 2px 0 6px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; border-radius: 8px; }
@@ -516,6 +518,56 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
 .ex-meta { display: flex; gap: 6px; flex-wrap: wrap; }
 .tip { background: var(--accent-soft); border-radius: 10px; padding: 10px 12px; }
 .recent-list { margin: 0; padding-left: 18px; font-size: 14px; line-height: 1.8; }
+
+/* Personal records. The badge sits on the set row's corner, out of the grid, so ticking a set
+   never shifts the layout. */
+.pr-badge {
+  display: inline-flex; align-items: center; gap: 2px; padding: 1px 5px 1px 3px; border-radius: 6px; vertical-align: 1px;
+  background: var(--pr-soft); color: var(--pr); font-size: 10px; font-weight: 700; line-height: 14px; letter-spacing: .03em; white-space: nowrap;
+}
+.pr-badge .icon { stroke-width: 2.2; }
+.set-row > .pr-badge {
+  position: absolute; left: 1px; top: -6px; z-index: 1; pointer-events: none;
+  box-shadow: 0 0 0 2px var(--bg); animation: pr-in .5s cubic-bezier(.16, 1, .3, 1);
+}
+@keyframes pr-in { from { opacity: 0; transform: translateY(3px) scale(.7); } }
+@media (prefers-reduced-motion: reduce) { .set-row > .pr-badge { animation: none; } }
+.set-list li .pr-badge { margin-left: 4px; }
+.pr-line { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.ex-link { align-self: flex-start; text-align: left; padding: 4px 6px; margin: -4px 0 -2px -6px; border-radius: 8px; }
+
+.prog { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border); padding-top: 8px; margin-top: 6px; }
+.prog .wk-h3 { margin: 10px 0 2px; }
+.rec-list { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); column-gap: 20px; }
+.rec-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.rec-row dt { color: var(--muted); font-size: 14px; }
+.rec-row dd { margin: 0; display: flex; flex-direction: column; align-items: flex-end; text-align: right; font-variant-numeric: tabular-nums; }
+.rec-row dd b { font-size: 17px; line-height: 1.3; }
+.prog-head { display: flex; align-items: center; justify-content: space-between; gap: 6px 10px; flex-wrap: wrap; margin-top: 10px; }
+.prog-head .wk-h3 { margin: 0; }
+.range-chips { display: flex; gap: 6px; }
+.range-chips .chip-btn { font-variant-numeric: tabular-nums; }
+.prog-empty { padding: 16px; min-height: 0; }
+.chart { display: block; max-width: 100%; height: auto; overflow: visible; }
+.chart text { font-size: 12px; fill: var(--muted); font-variant-numeric: tabular-nums; }
+.chart .ch-latest { font-size: 13px; font-weight: 700; fill: var(--text); }
+.ch-grid { stroke: var(--border); }
+.ch-axis, .ch-xtick { stroke: var(--border-strong); }
+.ch-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.ch-dot { fill: var(--accent); stroke: var(--bg); stroke-width: 1.5; }
+.ch-last { fill: var(--accent); stroke: var(--bg); stroke-width: 2; }
+.ch-pr { fill: var(--pr); stroke: var(--bg); stroke-width: 2; }
+.ch-pr.small { stroke: none; }
+.chart-key { display: flex; align-items: center; gap: 6px; margin: 2px 0 0 !important; }
+.key-line { width: 16px; height: 2px; border-radius: 1px; background: var(--accent); }
+.key-pr { width: 9px; height: 9px; border-radius: 50%; background: var(--pr); margin-left: 12px; }
+.sess-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.sess-item {
+  width: 100%; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 8px 6px 12px; text-align: left;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 10px; font-variant-numeric: tabular-nums;
+}
+.sess-date { flex: none; width: 7.4em; font-size: 14px; }
+.sess-best { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .modal { position: fixed; inset: 0; background: rgba(0, 0, 0, .45); z-index: 50; display: flex; align-items: center; justify-content: center; padding: 16px; }
 .modal-card { background: var(--bg); border-radius: 16px; box-shadow: var(--shadow); width: min(620px, 100%); max-height: min(86vh, 860px); overflow-y: auto; padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; }
@@ -906,7 +958,9 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
   .sync-chip:hover { background: var(--hover); }
   .chip button:hover { background: color-mix(in srgb, var(--accent) 18%, transparent); }
   .toast-action:hover { background: color-mix(in srgb, var(--bg) 24%, transparent); }
-  .hist-item:hover, .ex-item:hover, .preset:hover { border-color: var(--accent); }
+  .hist-item:hover, .ex-item:hover, .preset:hover, .sess-item:hover { border-color: var(--accent); }
+  .ex-link:hover { background: var(--hover); }
+  .ex-link:hover .entry-info { color: var(--accent); }
   .timer-bar button:hover { background: rgba(255, 255, 255, .12); }
   .timer-bar .tb-stop:hover { opacity: 1; }
   .set-num:hover, .entry-more:hover, .rt-more:hover, .t-quiet:hover, .watch-head .icon-btn:hover { background: var(--hover); color: var(--text); }

@@ -6,6 +6,8 @@ import { timer, fmtClock } from './timer.js';
 import { pushStatus, enablePush, disablePush, schedulePush } from './push.js';
 import { icon } from './icons.js';
 import { confirmSheet, choiceSheet, popMenu } from './ui.js';
+import { createRecords, LABELS, fmtValue, fmtSetValues, fmtNum, fmtSecs, bestSet, sessionPRs } from './records.js';
+import { lineChart } from './chart.js';
 
 const $ = (s) => document.querySelector(s);
 const REST_OPTIONS = [0, 30, 45, 60, 75, 90, 120, 150, 180, 240, 300];
@@ -83,6 +85,13 @@ export function initWorkouts(ctx) {
   // it arrives while an edit here is still waiting to be saved.
   let activeBase = null; // { id, json }
   let exMap = new Map();
+  // Personal records, computed from finished workouts on demand and cached in memory. Anything
+  // that changes a finished workout (finish, reopen, delete, a sync) calls records.invalidate().
+  const records = createRecords({ getWorkouts: () => ws.workouts, typeOf: (id) => exById(id).type, unit: () => unit() });
+  // One "New record" toast per exercise per workout: `${workoutId}|${exerciseId}`.
+  const prToasted = new Set();
+  // Progress chart range in the exercise sheet: '3m' | '1y' | 'all' (null: pick from the data).
+  let progRange = null;
 
   /* ---------- helpers ---------- */
   const unit = () => settings().units;
@@ -165,6 +174,56 @@ export function initWorkouts(ctx) {
   };
   const restText = (secs) => (secs ? `Rest ${fmtClock(secs * 1000)}` : 'Rest off');
   const doneSets = (w) => w.entries.reduce((a, e) => a + e.sets.filter((s) => s.done).length, 0);
+
+  /* ---------- personal records ---------- */
+  /** New records in workout `w`, by the set that holds them (workout-level ones by `w:<exerciseId>`). */
+  function prMap(list) {
+    const m = new Map();
+    for (const p of list) {
+      const key = p.setId || `w:${p.exId}`;
+      if (!m.has(key)) m.set(key, []);
+      m.get(key).push(p);
+    }
+    return m;
+  }
+  const prText = (p) => `${LABELS[p.kind]} ${fmtValue(p.kind, p.v, unit())}`;
+  const prBadge = (list, size = 12) => {
+    const label = `New record: ${list.map(prText).join(', ')}`;
+    return `<span class="pr-badge" role="img" aria-label="${esc(label)}" title="${esc(label)}">${icon('trophy', { size })}<span aria-hidden="true">PR</span></span>`;
+  };
+
+  /** Put the PR badges on the active workout's rows for one exercise, without re-rendering. */
+  function paintPRs(w, exId, list = records.prsIn(w, exId)) {
+    const m = prMap(list);
+    for (const e of w.entries) {
+      if (e.exerciseId !== exId) continue;
+      for (const s of e.sets) {
+        const row = content.querySelector(`[data-set="${s.id}"]`);
+        if (!row) continue;
+        const old = row.querySelector('.pr-badge');
+        const hold = m.get(s.id);
+        if (!hold) { old?.remove(); continue; }
+        const html = prBadge(hold);
+        if (old) { if (old.getAttribute('aria-label') !== `New record: ${hold.map(prText).join(', ')}`) old.outerHTML = html; } else row.insertAdjacentHTML('afterbegin', html);
+      }
+    }
+  }
+
+  /**
+   * After a set is ticked or unticked: move the badges, and if ticking it set a record, say so
+   * once per exercise per workout, naming the strongest kind (Est. 1RM before heaviest, etc.).
+   */
+  function afterTick(w, entry, set, before) {
+    const after = records.prsIn(w, entry.exerciseId);
+    paintPRs(w, entry.exerciseId, after);
+    if (!set.done) return;
+    const key = `${w.id}|${entry.exerciseId}`;
+    if (prToasted.has(key)) return;
+    const fresh = after.filter((p) => p.setId === set.id || (p.workoutLevel && !before.some((b) => b.kind === p.kind && b.v === p.v)));
+    if (!fresh.length) return;
+    prToasted.add(key);
+    toast(`New record: ${prText(fresh[0])}`);
+  }
 
   function newSet(type, target) {
     const s = { id: uid(), done: false };
@@ -267,16 +326,20 @@ export function initWorkouts(ctx) {
     w.entries.forEach((e) => (e.sets = e.sets.filter((s) => s.done)));
     w.entries = w.entries.filter((e) => e.sets.length);
     w.endedAt = Date.now();
+    // The unit the numbers were typed in, so records stay right if Settings changes later.
+    w.unit = unit();
     clearTimeout(saveTimers.get(w.id));
     saveTimers.delete(w.id);
     w.updatedAt = Date.now();
     await db.save('workouts', w);
+    records.invalidate();
+    const prCount = records.prsIn(w).length;
     if (timer.state.kind === 'countdown') timer.stop();
     setView('history');
     ws.detailId = w.id;
     render();
     content.scrollTop = 0;
-    toast(`Workout saved: ${plural(doneSets(w), 'set')} in ${fmtDur(w.endedAt - w.startedAt)}`, { action: 'Reopen', duration: 8000, onAction: () => reopenWorkout(before) });
+    toast(`Workout saved: ${plural(doneSets(w), 'set')} in ${fmtDur(w.endedAt - w.startedAt)}${prCount ? `. ${plural(prCount, 'new record')}` : ''}`, { action: 'Reopen', duration: 8000, onAction: () => reopenWorkout(before) });
   }
 
   /** Undo Finish: put the workout back as the active one, with every set (ticked or not) it had. */
@@ -286,6 +349,7 @@ export function initWorkouts(ctx) {
     const rec = { ...JSON.parse(JSON.stringify(before)), endedAt: null, updatedAt: Date.now() };
     ws.workouts = [...ws.workouts.filter((x) => x.id !== rec.id), rec];
     await db.save('workouts', rec);
+    records.invalidate();
     activeBase = { id: rec.id, json: JSON.stringify(rec) };
     ws.detailId = null;
     setView('workout');
@@ -543,6 +607,7 @@ export function initWorkouts(ctx) {
     const prev = lastPerformance(e.exerciseId, w.id);
     const cols = setCols(ex);
     const timed = ex.type === 'timed';
+    const live = prMap(records.prsIn(w, e.exerciseId));
     const sub = [ex.equipment, ex.muscles.join(', ')].filter(Boolean).join(' · ');
     return `<section class="entry" data-entry="${esc(e.id)}" aria-label="${esc(ex.name)}">
       <header class="entry-head">
@@ -560,7 +625,7 @@ export function initWorkouts(ctx) {
           .map((s, i) => {
             const h = hints(e, i, prev);
             const n = i + 1;
-            return `<div class="set-row ${s.done ? 'done' : ''}" data-set="${esc(s.id)}">
+            return `<div class="set-row ${s.done ? 'done' : ''}" data-set="${esc(s.id)}">${live.has(s.id) ? prBadge(live.get(s.id)) : ''}
               <button class="set-num" data-action="set-menu" aria-label="Set ${n} options" title="Set options" aria-haspopup="menu" aria-expanded="false"><span>${n}</span>${icon('more-vertical', { size: 14 })}</button>
               ${cols.map(([k, , mode, name]) => `<input type="text" inputmode="${mode}" data-field="${k}" value="${esc(s[k] ?? '')}" placeholder="${esc(h[k] ?? '')}" aria-label="Set ${n} ${esc(name)}" autocomplete="off">`).join('')}
               ${timed ? `<button class="set-btn" data-action="time-set" aria-label="Start set ${n} countdown" title="Start a countdown">${icon('play', { size: 18 })}</button>` : ''}
@@ -597,6 +662,7 @@ export function initWorkouts(ctx) {
     const w = ws.workouts.find((x) => x.id === ws.detailId);
     if (!w) { ws.detailId = null; return renderHistory(); }
     const n = doneSets(w);
+    const prs = prMap(records.prsIn(w));
     return `<div class="wk-page">
       <button class="ghost small with-icon back-link desk-only" data-action="back-history">${icon('back', { size: 18 })}History</button>
       <h1 class="wk-h1 dup-title">${esc(w.name)}</h1>
@@ -609,7 +675,11 @@ export function initWorkouts(ctx) {
       ${w.entries
         .map((e) => {
           const ex = exById(e.exerciseId);
-          return `<div class="card"><div class="card-title">${esc(ex.name)}</div><ol class="set-list">${e.sets.map((s) => `<li>${esc(fmtSet(s, ex.type))}</li>`).join('')}</ol></div>`;
+          const whole = prs.get(`w:${e.exerciseId}`);
+          return `<div class="card">
+            <button class="ex-link" data-action="ex-info" data-id="${esc(ex.id)}" aria-label="${esc(ex.name)}: progress and records"><span class="card-title">${nameWithIcon(ex.name, icon('info', { size: 16, cls: 'entry-info' }))}</span></button>
+            ${whole ? `<p class="pr-line small">${prBadge(whole)}${esc(whole.map(prText).join(', '))}</p>` : ''}
+            <ol class="set-list">${e.sets.map((s) => `<li>${esc(fmtSet(s, ex.type))}${prs.has(s.id) ? ` ${prBadge(prs.get(s.id))}` : ''}</li>`).join('')}</ol></div>`;
         })
         .join('')}
       ${w.notes ? `<div class="card"><div class="card-title">Notes</div><p class="pre">${esc(w.notes)}</p></div>` : ''}
@@ -773,24 +843,92 @@ export function initWorkouts(ctx) {
     $('#pickList').innerHTML = exerciseListHTML(filterExercises(p.q, p.cat), 'pick', p.added, recent);
   }
 
-  function exerciseStats(exId) {
-    const ex = exById(exId);
-    const sessions = ws.workouts
-      .filter((w) => w.endedAt)
-      .map((w) => ({ w, sets: w.entries.filter((e) => e.exerciseId === exId).flatMap((e) => e.sets.filter((s) => s.done)) }))
-      .filter((x) => x.sets.length)
-      .sort((a, b) => b.w.startedAt - a.w.startedAt);
-    const sess = `<div class="stat"><b>${sessions.length}</b><span>${sessions.length === 1 ? 'session' : 'sessions'}</span></div>`;
-    let best = '';
-    if (ex.type === 'strength') {
-      const all = sessions.flatMap((x) => x.sets);
-      const heaviest = Math.max(0, ...all.map((s) => num(s.weight) || 0));
-      const e1rm = Math.max(0, ...all.map((s) => (num(s.weight) || 0) * (1 + (num(s.reps) || 0) / 30)));
-      if (all.length) best = `<div class="stat-row"><div class="stat"><b>${heaviest}</b><span>${unit()} heaviest</span></div><div class="stat"><b>${Math.round(e1rm)}</b><span>${unit()} est. 1-rep max</span></div>${sess}</div>`;
-    } else if (sessions.length) best = `<div class="stat-row">${sess}</div>`;
-    const recent = sessions.slice(0, 6).map((x) => `<li><span class="muted">${esc(fmtDate(x.w.startedAt, { month: 'short', day: 'numeric' }))}</span> ${x.sets.map((s) => esc(fmtSet(s, ex.type))).join(', ')}</li>`).join('');
-    return best + (recent ? `<h3 class="wk-h3">Recent</h3><ul class="recent-list">${recent}</ul>` : '<p class="muted small">You haven’t logged this exercise yet.</p>');
+  /* ---------- progress and records (exercise sheet) ---------- */
+  const RANGES = [['3m', '3 months', 91], ['1y', '1 year', 365], ['all', 'All', 0]];
+  const CHART_NAME = { e1rm: 'Est. 1RM', heavy: 'Heaviest weight', reps: 'Most reps in a set', secs: 'Longest time', dist: 'Distance', mins: 'Minutes' };
+  const sessDate = (t) => fmtDate(t, new Date(t).getFullYear() === new Date().getFullYear() ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
+
+  /** What a record was set with, under its value: "185 lb × 6", "at 95 lb". */
+  function recordDetail(kind, r, type) {
+    if (!r.set) return '';
+    if (kind === 'e1rm' || kind === 'vol') return `${fmtNum(r.set.w)} × ${r.set.reps}`;
+    if (kind === 'heavy') return plural(r.set.reps, 'rep');
+    if (kind === 'reps' && type === 'strength') return r.set.w > 0 ? `at ${fmtNum(r.set.w)} ${unit()}` : 'no weight';
+    if (kind === 'pace') return fmtSetValues(r.set, type, unit());
+    return '';
   }
+
+  function progressHTML(exId) {
+    const sum = records.summary(exId);
+    const n = sum.sessions.length;
+    if (!n) {
+      return `<section class="prog" aria-labelledby="progH"><h3 class="wk-h3" id="progH">Progress</h3>
+        <div class="empty-card prog-empty"><span class="empty-icon">${icon('trophy', { size: 28 })}</span><p class="muted">Log this exercise to see progress. Your records and a chart of each workout show up here.</p></div></section>`;
+    }
+    const recRows = sum.kinds.filter((k) => sum.records[k]).map((k) => {
+      const r = sum.records[k];
+      const detail = recordDetail(k, r, sum.type);
+      return `<div class="rec-row"><dt>${esc(LABELS[k])}</dt><dd><b>${esc(fmtValue(k, r.v, unit()))}</b><span class="muted small">${esc([detail, sessDate(r.date)].filter(Boolean).join(' · '))}</span></dd></div>`;
+    }).join('');
+    const recent = sum.sessions.map((x, i) => ({ x, i })).slice(-6).reverse().map(({ x, i }) => {
+      const pr = sessionPRs(sum, i);
+      const label = `${sessDate(x.date)}: best set ${fmtSetValues(bestSet(x, sum.chart), sum.type, unit())}${pr.length ? `, ${plural(pr.length, 'new record')}` : ''}. Open workout`;
+      return `<li><button class="sess-item" data-action="open-session" data-id="${esc(x.id)}" aria-label="${esc(label)}">
+        <span class="sess-date muted">${esc(sessDate(x.date))}</span><span class="sess-best">${esc(fmtSetValues(bestSet(x, sum.chart), sum.type, unit()))}</span>
+        ${pr.length ? `<span class="pr-badge" aria-hidden="true">${icon('trophy', { size: 12 })}PR</span>` : ''}${icon('chevron-right', { size: 18, cls: 'hist-go' })}</button></li>`;
+    }).join('');
+    return `<section class="prog" aria-labelledby="progH">
+      <h3 class="wk-h3" id="progH">Records</h3>
+      <dl class="rec-list">${recRows}</dl>
+      <div class="prog-head"><h3 class="wk-h3" id="progChartH">${esc(CHART_NAME[sum.chart])} per workout</h3>
+        ${n > 1 ? `<div class="range-chips" role="group" aria-label="Chart range">${RANGES.map(([id, l]) => `<button class="chip-btn" data-action="prog-range" data-id="${id}" aria-pressed="false">${l}</button>`).join('')}</div>` : ''}</div>
+      <div class="prog-chart" id="progChart" data-ex="${esc(exId)}"></div>
+      <h3 class="wk-h3">Recent workouts</h3>
+      <ul class="sess-list">${recent}</ul>
+    </section>`;
+  }
+
+  /** Draw the chart at the width it has, so its text stays at its real size on any screen. */
+  function drawChart() {
+    const box = modalCard.querySelector('#progChart');
+    if (!box) return;
+    const sum = records.summary(box.dataset.ex);
+    const k = sum.chart;
+    const all = sum.sessions.map((x, i) => ({ t: x.date, v: x.best[k]?.v, pr: sessionPRs(sum, i).includes(k) })).filter((p) => p.v != null);
+    const now = Date.now();
+    const inRange = (id) => { const d = RANGES.find((r) => r[0] === id)[2]; return d ? all.filter((p) => p.t >= now - d * 864e5) : all; };
+    // First look: the last year if it has a trend to show, otherwise everything.
+    const range = progRange || (inRange('1y').length >= 2 ? '1y' : 'all');
+    modalCard.querySelectorAll('[data-action="prog-range"]').forEach((b) => {
+      b.classList.toggle('on', b.dataset.id === range);
+      b.setAttribute('aria-pressed', String(b.dataset.id === range));
+    });
+    const pts = inRange(range);
+    const fmtV = (v) => fmtValue(k, v, unit());
+    const rangeName = range === 'all' ? 'all time' : range === '1y' ? 'the last year' : 'the last 3 months';
+    const chips = modalCard.querySelector('.range-chips');
+    if (chips) chips.hidden = all.length < 2;
+    if (all.length < 2) {
+      const p = all[0];
+      box.innerHTML = `<div class="empty-card prog-empty"><p class="muted">${p ? `One workout so far: ${esc(fmtV(p.v))} on ${esc(sessDate(p.t))}. ` : ''}Log this exercise again to see your progress over time.</p></div>`;
+      return;
+    }
+    if (pts.length < 2) {
+      box.innerHTML = `<div class="empty-card prog-empty"><p class="muted">${pts.length ? `Only one workout in ${rangeName}: ${esc(fmtV(pts[0].v))} on ${esc(sessDate(pts[0].t))}.` : `No workouts with this exercise in ${rangeName}.`} Choose a longer range to see the trend.</p></div>`;
+      return;
+    }
+    const first = pts[0];
+    const last = pts.at(-1);
+    const best = pts.reduce((a, p) => (p.v > a.v ? p : a));
+    const prs = pts.filter((p) => p.pr).length;
+    const label = `${CHART_NAME[k]} per workout, ${rangeName}: ${pts.length} workouts, from ${fmtV(first.v)} on ${sessDate(first.t)} to ${fmtV(last.v)} on ${sessDate(last.t)}. Highest ${fmtV(best.v)} on ${sessDate(best.t)}.${prs ? ` ${plural(prs, 'new record')} marked.` : ''}`;
+    const t0 = range === 'all' ? first.t : now - RANGES.find((r) => r[0] === range)[2] * 864e5;
+    const tick = (v) => (k === 'secs' ? fmtSecs(v) : fmtNum(v, k === 'dist' ? 2 : 1));
+    box.innerHTML = lineChart({ points: pts, width: box.clientWidth || 320, height: box.clientWidth < 420 ? 190 : 220, t0, t1: Math.max(now, last.t), fmtTick: tick, fmtLatest: fmtV, label })
+      + `<p class="chart-key muted small" aria-hidden="true"><span class="key-line"></span>Best per workout<span class="key-pr"></span>New record</p>`;
+  }
+  let chartFrame = 0;
+  window.addEventListener('resize', () => { cancelAnimationFrame(chartFrame); chartFrame = requestAnimationFrame(() => { if (!modal.hidden) drawChart(); }); });
 
   function openExercise(exId) {
     const ex = exById(exId);
@@ -801,11 +939,12 @@ export function initWorkouts(ctx) {
       <div class="ex-meta"><span class="badge">${esc(cat)}</span>${sameAsCat ? '' : `<span class="badge">${esc(ex.equipment)}</span>`}<span class="badge">${esc({ strength: 'Weight × reps', bodyweight: 'Reps', timed: 'Timed', cardio: 'Cardio' }[ex.type] || 'Reps')}</span></div>
       <p><b>Muscles:</b> ${esc(ex.muscles.join(', '))}</p>
       ${ex.tip ? `<p class="tip"><b>Tip:</b> ${esc(ex.tip)}</p>` : ''}
-      ${exerciseStats(exId)}
       <div class="card-actions">
         ${a ? `<button class="primary small with-icon" data-action="add-to-workout" data-id="${esc(ex.id)}">${icon('plus', { size: 18 })}Add to current workout</button>` : `<button class="primary small" data-action="start-with" data-id="${esc(ex.id)}">Start workout with this</button>`}
         ${ex.custom ? `<button class="ghost small with-icon danger-text" data-action="delete-custom" data-id="${esc(ex.id)}">${icon('trash', { size: 18 })}Delete exercise</button>` : ''}
-      </div>`);
+      </div>
+      ${progressHTML(exId)}`);
+    drawChart();
   }
 
   function openNewExercise() {
@@ -1132,7 +1271,8 @@ export function initWorkouts(ctx) {
         render();
         return focusIn(`[data-set="${s.id}"] input`);
       }
-      case 'toggle-set':
+      case 'toggle-set': {
+        const before = records.prsIn(w, entry.exerciseId);
         if (toggleSet(entry, set, w)) {
           setEl.classList.toggle('done', set.done);
           el.classList.toggle('on', set.done);
@@ -1141,8 +1281,10 @@ export function initWorkouts(ctx) {
           refreshSummary(w);
           refreshHints(w, entry, setEl.closest('[data-entry]'));
           if (set.done) navigator.vibrate?.(30);
+          afterTick(w, entry, set, before);
         }
         return;
+      }
       case 'time-set': {
         const secs = num(set.secs) ?? num(setEl.querySelector('input').placeholder) ?? 45;
         set.secs = secs;
@@ -1165,6 +1307,7 @@ export function initWorkouts(ctx) {
         });
         if (!ok) return;
         ws.workouts = ws.workouts.filter((x) => x.id !== id);
+        records.invalidate();
         await db.remove('workouts', id);
         ws.detailId = null;
         render();
@@ -1273,6 +1416,20 @@ export function initWorkouts(ctx) {
         return;
       }
       case 'pick-cat': ws.picker.cat = id; return renderPickList();
+      case 'prog-range': progRange = id; drawChart(); return el.focus({ preventScroll: true });
+      case 'open-session': {
+        if (!ws.workouts.some((x) => x.id === id)) return;
+        modalReturn = null;
+        closeModal();
+        ws.detailId = id;
+        setView('history');
+        render();
+        // Keyboard focus to the way back: the top bar's back button on a phone, the link on a desk.
+        return requestAnimationFrame(() => {
+          const back = $('#wkTopBack');
+          (back && back.offsetParent ? back : content.querySelector('.back-link'))?.focus({ preventScroll: true });
+        });
+      }
       case 'pick': {
         if (ws.picker.target === 'workout') addToWorkout(id);
         else ws.draft.items.push({ exerciseId: id, sets: exById(id).type === 'cardio' ? 1 : 3, target: exById(id).type === 'cardio' ? 20 : exById(id).type === 'timed' ? 45 : 10, rest: exById(id).type === 'cardio' ? 0 : settings().rest });
@@ -1295,6 +1452,7 @@ export function initWorkouts(ctx) {
         ws.custom = ws.custom.filter((x) => x.id !== id);
         await db.remove('exercises', id);
         rebuildMap();
+        records.invalidate();
         closeModal();
         return render();
       }
@@ -1370,7 +1528,12 @@ export function initWorkouts(ctx) {
     if (f === 'wname') { w.name = el.value; return save('workouts', w); }
     if (f === 'wnotes') { w.notes = el.value; return save('workouts', w); }
     if (f === 'rest') { entry.rest = +el.value; return save('workouts', w); }
-    if (set && f in set) { set[f] = el.value.replace(',', '.').replace(/[^\d.]/g, ''); if (el.value !== set[f]) el.value = set[f]; return save('workouts', w); }
+    if (set && f in set) {
+      set[f] = el.value.replace(',', '.').replace(/[^\d.]/g, '');
+      if (el.value !== set[f]) el.value = set[f];
+      if (set.done) paintPRs(w, entry.exerciseId);
+      return save('workouts', w);
+    }
     if (f === 'libq') { ws.lib.q = el.value; return renderLibList(); }
     if (f === 'pickq') { ws.picker.q = el.value; return renderPickList(); }
     if (f === 'rname') ws.draft.name = el.value;
@@ -1427,6 +1590,7 @@ export function initWorkouts(ctx) {
       return { ...value, updatedAt: Math.max(Date.now(), (fresh.updatedAt || 0) + 1) };
     });
     ws.routines = routinesList.map((r) => ({ name: 'Routine', ...r, items: Array.isArray(r.items) ? r.items : [] }));
+    records.invalidate();
     ws.custom = custom.filter((e) => e.name).map((e) => ({ category: 'machine', equipment: '', type: 'strength', ...e, muscles: Array.isArray(e.muscles) ? e.muscles : [] }));
     rebuildMap();
     const a = active();

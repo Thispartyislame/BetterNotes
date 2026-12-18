@@ -70,6 +70,7 @@ export const ICONS = {
   timer: '<circle cx="12" cy="13.5" r="7.5"/>' + line('M12 13.5V9.8M10 2.5h4M18.3 6.7l1.5-1.5'),
   routines: line('M9 4H7.5A2.5 2.5 0 0 0 5 6.5v12A2.5 2.5 0 0 0 7.5 21h9a2.5 2.5 0 0 0 2.5-2.5v-12A2.5 2.5 0 0 0 16.5 4H15M9 11h6M9 15h4') + '<rect x="9" y="2.5" width="6" height="3.2" rx="1"/>',
   exercises: line('M9 8.6V7a3 3 0 0 1 6 0v1.6M7.4 9h9.2a6.6 6.6 0 0 1 1.4 4.1A6 6 0 0 1 12 19.2a6 6 0 0 1-6-6.1A6.6 6.6 0 0 1 7.4 9zM8.5 21h7'),
+  trophy: line('M7.5 4h9v5.5a4.5 4.5 0 0 1-9 0zM7.5 6.5h-3v1.2a3.3 3.3 0 0 0 3.6 3.3M16.5 6.5h3v1.2a3.3 3.3 0 0 1-3.6 3.3M12 14v4M8 20.5h8M9.5 18h5'),
   list: line('M9 6h11M9 12h11M9 18h11') + dot(4.5, 6, 1.1) + dot(4.5, 12, 1.1) + dot(4.5, 18, 1.1),
   // editor
   bold: '<path d="M7 5h6a3.5 3.5 0 0 1 0 7H7zM7 12h7a3.5 3.5 0 0 1 0 7H7z" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linejoin="round"/>',
