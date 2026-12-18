@@ -6,7 +6,7 @@ import { initBooks } from './books.js';
 import { sanitizeHTML, htmlToText, escapeHTML as esc } from './sanitize.js';
 import { parseEnex } from './enex.js';
 import { icon, hydrateIcons } from './icons.js';
-import { toast, confirmSheet, promptSheet, popMenu, initChrome } from './ui.js';
+import { toast, closeToast, confirmSheet, promptSheet, popMenu, initChrome } from './ui.js';
 
 const $ = (s) => document.querySelector(s);
 const app = $('#app');
@@ -847,7 +847,14 @@ function toolbarMenu(kind) {
       { label: 'Date and time', icon: 'clock', onSelect: () => runTool({ action: 'date' }) },
     ];
   }
+  // On a phone the toolbar row drops the numbered list and link buttons to fit; they live here.
+  const phone = matchMedia('(max-width: 800px)').matches;
   return [
+    ...(phone ? [
+      { label: 'Numbered list', icon: 'list-numbered', onSelect: () => runTool({ cmd: 'insertOrderedList' }) },
+      { label: 'Link', icon: 'link', onSelect: () => runTool({ action: 'link' }) },
+      'sep',
+    ] : []),
     { label: 'Underline', icon: 'underline', onSelect: () => runTool({ cmd: 'underline' }) },
     { label: 'Strikethrough', icon: 'strike', onSelect: () => runTool({ cmd: 'strikeThrough' }) },
     { label: 'Highlight', icon: 'highlight', onSelect: () => runTool({ action: 'highlight' }) },
@@ -1211,7 +1218,7 @@ function bindEvents() {
   // Arrow keys move between toolbar buttons (one tab stop for the whole toolbar).
   toolbar.addEventListener('keydown', (e) => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
-    const btns = [...toolbar.querySelectorAll('button')];
+    const btns = [...toolbar.querySelectorAll('button')].filter((b) => b.getClientRects().length);
     const i = btns.indexOf(document.activeElement);
     if (i < 0) return;
     e.preventDefault();
@@ -1291,10 +1298,19 @@ function bindEvents() {
     insertFiles(files);
   });
   editor.addEventListener('keydown', (e) => {
-    if (e.key === 'Tab') {
+    // Tab indents and Shift+Tab outdents only inside a list. Anywhere else they move focus like
+    // everywhere on the page, so the editor is never a keyboard trap.
+    if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey && closestFromSelection('li')) {
       e.preventDefault();
-      if (closestFromSelection('li')) exec(e.shiftKey ? 'outdent' : 'indent');
-      else if (!e.shiftKey) insertHTML('&nbsp;&nbsp;&nbsp;&nbsp;');
+      exec(e.shiftKey ? 'outdent' : 'indent');
+    } else if (e.key === 'Escape') {
+      // Esc leaves the writing area: to the formatting toolbar, or the note list when it's hidden.
+      e.preventDefault();
+      rememberSelection();
+      const tb = [...toolbar.querySelectorAll('button')].find((b) => b.tabIndex === 0 && b.getClientRects().length);
+      const target = !toolbar.classList.contains('disabled') && tb ? tb
+        : document.querySelector('#noteList .note-link.active') || $('#search');
+      target?.focus();
     }
   });
 
@@ -1418,6 +1434,8 @@ function refreshOpenNote(fresh) {
 function setMode(mode) {
   if (app.dataset.mode === mode) return;
   if (mode !== 'notes') flushSave();
+  // A toast belongs to the mode it came from ("Workout saved", "Moved to trash").
+  if (app.dataset.mode) closeToast();
   app.dataset.mode = mode;
   store.set('bn.mode', mode);
   document.querySelectorAll('[data-mode]').forEach((b) => {
@@ -1503,7 +1521,8 @@ const SYNC = {
   offline: { icon: 'cloud-off', short: 'Offline', long: 'Offline · saved on device', hint: 'Saved on this device. It will sync when you’re back online.' },
   syncing: { icon: 'sync', short: 'Syncing', long: 'Syncing…', hint: 'Syncing with your home server…' },
   synced: { icon: 'cloud-check', short: 'Synced', long: 'Synced', hint: 'All changes synced with your home server.' },
-  error: { icon: 'alert', short: 'Sync error', long: 'Sync error · saved on device', hint: 'Couldn’t reach your home server. Changes are saved on this device and will sync later.' },
+  unreachable: { icon: 'cloud-off', short: 'Offline', long: 'Not connected · saved on device', hint: 'Your home server isn’t reachable from here. Changes are saved on this device and sync when you’re back in reach.' },
+  error: { icon: 'alert', short: 'Sync error', long: 'Sync error · saved on device', hint: 'Your home server answered with an error. Changes are saved on this device and will sync once it’s fixed.' },
   auth: { icon: 'key', short: 'Password', long: 'Needs server password', hint: 'Your home server needs a password. Open Settings to enter it.' },
 };
 
@@ -1530,7 +1549,7 @@ function renderStatus() {
   if (saveState === 'editing') text = short = 'Editing…';
   else if (saveState === 'failed') { text = short = 'Not saved'; cls = 'bad'; }
   else if (saveState === 'saved') {
-    text = st === 'synced' ? 'Saved · synced' : st === 'syncing' ? 'Saved · syncing' : st === 'local' ? 'Saved on device' : st === 'offline' ? 'Saved · offline' : 'Saved · not synced';
+    text = st === 'synced' ? 'Saved · synced' : st === 'syncing' ? 'Saved · syncing' : st === 'local' ? 'Saved on device' : st === 'offline' ? 'Saved · offline' : st === 'unreachable' ? 'Saved on device' : 'Saved · not synced';
     short = st === 'synced' ? 'Synced' : st === 'error' || st === 'auth' ? 'Not synced' : 'Saved';
     cls = st === 'error' || st === 'auth' ? 'warn' : '';
   }
@@ -1567,6 +1586,8 @@ const WELCOME = `<p>BetterNotes is a free, private notes and workout app. It run
 
 async function init() {
   hydrateIcons();
+  // "(press /)" only means something with a keyboard.
+  if (matchMedia('(pointer: coarse)').matches) $('#search').placeholder = 'Search notes';
   applyTheme(store.get('bn.theme', 'auto'));
   try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch { /* ignore */ }
 

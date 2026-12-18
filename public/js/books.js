@@ -79,7 +79,7 @@ export function initBooks(ctx) {
   const bs = {
     view: 'books',
     pi: JSON.parse(ls.get('bn.piBooks', '[]') || '[]'),
-    piState: 'unknown', // unknown | ok | none | error
+    piState: 'unknown', // unknown | ok | none (no home server) | offline (known server, not reachable) | error (it answered badly)
     piError: '',
     device: [],
     progress: new Map(),
@@ -117,6 +117,9 @@ export function initBooks(ctx) {
   let dlLoaded = false;
   const dropping = new Set(); // downloads being removed: play from the server meanwhile
   const onServer = (id) => bs.pi.some((b) => b.id === id);
+  /** A home-server book with no copy on this device, while the server can't be reached. */
+  const needsServer = (b) => !!b && b.source === 'pi' && bs.piState === 'offline' && !dl.isDone(b.id);
+  const NEEDS_SERVER_MSG = 'This book isn’t downloaded and your home server isn’t reachable.';
 
   // Server books, then downloaded books the server doesn't list right now (stick out, server
   // reset), then books added on this device. Same id as the server book, so no duplicates.
@@ -198,8 +201,10 @@ export function initBooks(ctx) {
   async function loadPi({ rescan = false, recheck = false } = {}) {
     const health = await serverHealth(rescan || recheck);
     if (!health || !health.books) {
-      // Unreachable (away from home, Pi rebooting): keep showing the books we know about.
-      bs.piState = bs.pi.length ? 'offline' : 'none';
+      // Unreachable (away from home, Pi rebooting): keep showing the books we know about. A server
+      // this device has synced with before counts as "not reachable", even with no books cached.
+      const known = !!ls.get('bn.serverId') || bs.pi.length > 0 || dl.all().length > 0;
+      bs.piState = bs.pi.length || (!health && known) ? 'offline' : 'none';
       return;
     }
     try {
@@ -209,6 +214,8 @@ export function initBooks(ctx) {
       bs.piError = '';
       try { ls.set('bn.piBooks', JSON.stringify(bs.pi)); } catch { /* too big: fine */ }
     } catch (err) {
+      // fetch() rejects with a TypeError when the connection fails: that's "not reachable", not an error.
+      if (err instanceof TypeError) { bs.piState = 'offline'; return; }
       bs.piState = 'error';
       bs.piError = err.message;
     }
@@ -249,7 +256,7 @@ export function initBooks(ctx) {
     const typing = document.activeElement?.id === 'bkSearch';
     if (content.dataset.view !== bs.view || (bs.view === 'books' && key !== libKey && !typing)) return render();
     if (bs.view === 'listen' && content.dataset.book !== (cur?.book.id || '')) return render();
-    refreshCards();
+    renderDownloads(); // also refreshes the cards
     renderDynamic();
   }
   const libraryKey = () => JSON.stringify([bs.piState, bs.filter, bs.sort, bs.dlv, allBooks().map((b) => `${b.id}:${b.title}:${b.author}`), continuing().map((b) => b.id), filtered().map((b) => b.id)]);
@@ -284,9 +291,20 @@ export function initBooks(ctx) {
     i = Math.max(0, Math.min(i, cur.book.tracks.length - 1));
     cur.track = i;
     pendingSeek = pos;
+    wantPlay = play;
     // Revoke the previous object URL only once the player has moved off it, or it may still
     // ask for a range of the old file (ERR_FILE_NOT_FOUND).
     const prevUrl = objectUrl;
+    // Nothing to stream from: don't point the player at a URL that can only fail. Play asks again.
+    if (needsServer(cur.book) && !dl.hasTrack(cur.book.id, i)) {
+      audio.removeAttribute('src');
+      audio.load();
+      if (prevUrl) { URL.revokeObjectURL(prevUrl); objectUrl = null; }
+      if (play) toast(NEEDS_SERVER_MSG, 5000);
+      updateMediaSession();
+      renderDynamic();
+      return;
+    }
     objectUrl = null;
     try {
       audio.src = await srcFor(cur.book, i);
@@ -329,12 +347,49 @@ export function initBooks(ctx) {
   }
 
   function playNow() {
+    wantPlay = true;
     if (pausedAt && Date.now() - pausedAt > AUTO_REWIND_AFTER && pendingSeek == null) audio.currentTime = Math.max(0, audio.currentTime - AUTO_REWIND);
-    audio.play().catch((err) => { if (err.name !== 'AbortError') toast(`Can't play: ${err.message}`, 4000); });
+    audio.play().catch((err) => {
+      if (err.name === 'AbortError') return;
+      // A failed load also fires the element's 'error' event, which explains it (playError below).
+      if (err.name === 'NotSupportedError' || audio.error) return;
+      toast(err.name === 'NotAllowedError' ? 'Tap play to start listening.' : 'Couldn’t start playing. Try again.', 4000);
+    });
   }
 
-  function togglePlay() {
+  /** Say why a book can't play, in plain words. Checks whether the home server is reachable. */
+  let lastPlayError = 0;
+  let wantPlay = false; // only explain a failure to someone who pressed play
+  async function playError() {
+    if (!cur || Date.now() - lastPlayError < 1500) return;
+    if (!wantPlay) {
+      // Loading quietly in the background (restoring the last book): just note the server is away.
+      if (cur.book.source === 'pi' && !audio.src.startsWith('blob:') && !(await serverHealth(true))) { bs.piState = 'offline'; update(); }
+      return;
+    }
+    lastPlayError = Date.now();
+    const code = audio.error?.code;
+    const local = audio.src.startsWith('blob:');
+    let msg;
+    if (local) msg = code === 4 ? 'This browser can’t play this file format.' : 'Couldn’t play the copy on this device. Try removing the download and downloading it again.';
+    else if (cur.book.source === 'pi' && !(await serverHealth(true))) {
+      bs.piState = 'offline';
+      msg = NEEDS_SERVER_MSG;
+      update();
+    } else if (code === 4) msg = 'This file can’t be played here. The browser may not support its format.';
+    else if (code === 3) msg = 'This file seems damaged and can’t be played.';
+    else msg = 'Lost the connection to your home server while loading. Try again.';
+    toast(msg, 5000);
+    renderDynamic();
+  }
+
+  async function togglePlay() {
     if (!cur) return;
+    // Not downloaded and the server was unreachable: look again before saying so.
+    if (needsServer(cur.book) && !audio.getAttribute('src')) {
+      await loadPi({ recheck: true });
+      update();
+    }
     // Nothing loaded yet, or the last load failed (e.g. home server was unreachable): try again.
     if (!audio.getAttribute('src') || audio.error) return loadTrack(cur.track, position(), true);
     if (audio.paused) playNow();
@@ -507,10 +562,7 @@ export function initBooks(ctx) {
   });
   audio.addEventListener('error', () => {
     if (!cur || !audio.getAttribute('src')) return;
-    const code = audio.error?.code;
-    const local = audio.src.startsWith('blob:');
-    toast(code === 4 ? 'This browser can’t play this file format.' : local ? 'Couldn’t play the copy on this device.' : 'Couldn’t load the audio. Is your home server reachable?', 5000);
-    renderDynamic();
+    playError();
   });
   window.addEventListener('pagehide', () => saveProgress(true));
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveProgress(true); });
@@ -773,19 +825,30 @@ export function initBooks(ctx) {
     return '';
   }
 
-  /** The download line in the player: a Download button, progress with Cancel, or "Downloaded". */
+  /** Short text for the player's download pill: "Downloading 40%", "2 of 5 · 40%", "Paused · 40%". */
+  function dlPillText(st) {
+    const pct = `${Math.floor(st.frac * 100)}%`;
+    if (st.state === 'active') return st.tracks > 1 ? `Downloading ${st.track}/${st.tracks} · ${pct}` : `Downloading ${pct}`;
+    if (st.state === 'queued') return 'Waiting to download';
+    if (st.state === 'paused') return `Paused · ${pct}`;
+    return dlText(st);
+  }
+  const ringOffset = (st) => (100 - Math.min(100, st.frac * 100)).toFixed(1);
+
+  /** The download control in the player: Download, then the same pill showing progress with Cancel, then "Downloaded". */
   function dlBoxHTML(b, st) {
     if (st.state === 'none') {
+      if (needsServer(b)) return `<span class="bk-needs">${icon('cloud-off', { size: 16 })}Needs home server</span>`;
       return b.source === 'pi' && onServer(b.id) ? `<button class="bk-dl-btn" data-act="dl-start" data-id="${esc(b.id)}">${icon('download', { size: 18 })}Download</button>` : '';
     }
     if (st.state === 'done') return `<span class="bk-dl-done">${icon('check-circle', { size: 16 })}Downloaded</span>`;
-    return `<div class="bk-dl-prog">
-        <div class="bk-dl-line"><span class="bk-dl-text"${st.message ? ` title="${esc(st.message)}"` : ''}>${esc(dlText(st))}</span>
-          ${st.state === 'paused' ? `<button class="bk-dl-act" data-act="dl-resume" data-id="${esc(b.id)}">Resume</button>` : ''}
-          <button class="bk-dl-act" data-act="dl-cancel" data-id="${esc(b.id)}" aria-label="Cancel download">Cancel</button></div>
-        <div class="bk-dl-bar" aria-hidden="true"><i style="width:${(st.frac * 100).toFixed(1)}%"></i></div>
-        ${st.state === 'paused' && st.message ? `<div class="bk-dl-msg small muted">${esc(st.message)}</div>` : ''}
-      </div>`;
+    return `<div class="bk-dl-col"><div class="bk-dl-pill">
+        <svg class="bk-dl-ring" viewBox="0 0 20 20" aria-hidden="true"><circle class="r-bg" cx="10" cy="10" r="8"/><circle class="r-fg" cx="10" cy="10" r="8" pathLength="100" style="stroke-dashoffset:${ringOffset(st)}"/></svg>
+        <span class="bk-dl-text"${st.message ? ` title="${esc(st.message)}"` : ''}>${esc(dlPillText(st))}</span>
+        ${st.state === 'paused' ? `<button class="bk-dl-act" data-act="dl-resume" data-id="${esc(b.id)}">Resume</button>` : ''}
+        <button class="bk-dl-act" data-act="dl-cancel" data-id="${esc(b.id)}" aria-label="Cancel download">Cancel</button>
+      </div>
+      ${st.state === 'paused' && st.message ? `<div class="bk-dl-paused-msg small muted">${esc(st.message)}</div>` : ''}</div>`;
   }
 
   /** Library: the download in progress (or waiting, or paused), with Cancel. */
@@ -811,13 +874,13 @@ export function initBooks(ctx) {
     const box = document.getElementById('bkDl');
     if (box && cur) {
       const st = dl.status(cur.book.id);
-      const key = `${cur.book.id}|${st.state}|${st.message || ''}|${onServer(cur.book.id)}`;
+      const key = `${cur.book.id}|${st.state}|${st.message || ''}|${onServer(cur.book.id)}|${needsServer(cur.book)}`;
       if (box.dataset.key !== key) { box.dataset.key = key; box.innerHTML = dlBoxHTML(cur.book, st); }
       else {
         const txt = box.querySelector('.bk-dl-text');
-        if (txt) txt.textContent = dlText(st);
-        const bar = box.querySelector('.bk-dl-bar i');
-        if (bar) bar.style.width = `${(st.frac * 100).toFixed(1)}%`;
+        if (txt) txt.textContent = dlPillText(st);
+        const ring = box.querySelector('.bk-dl-ring .r-fg');
+        if (ring) ring.style.strokeDashoffset = ringOffset(st);
       }
     }
     const ban = document.getElementById('bkDlBanner');
@@ -877,23 +940,24 @@ export function initBooks(ctx) {
     const status = p?.finished ? 'Finished' : started ? (s.left != null ? `${pct} · ${fmtLeft(s.left)}` : pct) : s.total ? `New · ${fmtDur(s.total)}` : 'New';
     const d = b.source === 'pi' ? dl.status(b.id).state : 'none';
     const where = d === 'done' ? 'downloaded' : d !== 'none' ? 'downloading' : b.source === 'device' ? 'device' : '';
-    return { s, playing, started, status, where, sig: `${playing}|${started}|${status}|${s.frac.toFixed(3)}|${b.title}|${b.author}|${where}` };
+    const away = needsServer(b);
+    return { s, playing, started, status, where, away, sig: `${playing}|${started}|${status}|${s.frac.toFixed(3)}|${b.title}|${b.author}|${where}|${away}` };
   }
 
   function cardHTML(b) {
-    const { s, playing, started, status, where, sig } = cardState(b);
+    const { s, playing, started, status, where, away, sig } = cardState(b);
     const whereLabel = { device: '. Stored on this device', downloaded: '. Downloaded', downloading: '. Downloading' }[where] || '';
     const badge = where === 'device' ? `<span class="bk-on-device" title="Stored on this device">${icon('device', { size: 14 })}</span>`
       : where === 'downloaded' ? `<span class="bk-on-device bk-dl-badge" title="Downloaded">${icon('check-circle', { size: 14 })}</span>`
       : where === 'downloading' ? `<span class="bk-on-device bk-dl-badge busy" title="Downloading">${icon('download', { size: 14 })}</span>` : '';
-    const label = `${b.title}${b.author ? `, by ${b.author}` : ''}. ${status}${playing ? ', playing' : ''}${whereLabel}`;
-    return `<button class="bk-card${playing ? ' playing' : ''}" data-act="open" data-id="${b.id}" data-sig="${esc(sig)}" title="${esc(b.title)}" aria-label="${esc(label)}">
+    const label = `${b.title}${b.author ? `, by ${b.author}` : ''}. ${away ? 'Needs home server' : status}${playing ? ', playing' : ''}${whereLabel}`;
+    return `<button class="bk-card${playing ? ' playing' : ''}${away ? ' bk-needs-server' : ''}" data-act="open" data-id="${b.id}" data-sig="${esc(sig)}" title="${esc(b.title)}" aria-label="${esc(label)}">
       ${coverHTML(b)}
       ${started ? `<div class="bk-bar" aria-hidden="true"><i style="width:${(s.frac * 100).toFixed(1)}%"></i></div>` : ''}
       <div class="bk-card-text" aria-hidden="true">
         <div class="bk-card-title">${esc(b.title)}</div>
         <div class="bk-card-sub">${esc(b.author || '\u00a0')}</div>
-        <div class="bk-card-status">${playing ? '<span class="bk-eq"><i></i><i></i><i></i></span> ' : p_finished(b) ? icon('check', { size: 14 }) : ''}<span>${esc(status)}</span>${badge}</div>
+        <div class="bk-card-status">${away ? `${icon('cloud-off', { size: 14 })}<span>Needs home server</span>` : `${playing ? '<span class="bk-eq"><i></i><i></i><i></i></span> ' : p_finished(b) ? icon('check', { size: 14 }) : ''}<span>${esc(status)}</span>${badge}`}</div>
       </div>
     </button>`;
   }
@@ -917,21 +981,21 @@ export function initBooks(ctx) {
     const cont = continuing();
     const piNote =
       bs.piState === 'ok' ? (bs.pi.length ? '' : `<p class="small muted">Your home server is connected, but no books were found in its audiobooks folder. Copy audiobooks there and press Refresh.</p>`)
-      : bs.piState === 'error' ? `<p class="small danger-text">Couldn’t load the home server library: ${esc(bs.piError)}</p>`
-      : bs.piState === 'offline' ? '<p class="small muted bk-offline">Your home server isn’t reachable right now. Downloaded books and books added on this device still play.</p>' : '';
+      : bs.piState === 'error' ? `<p class="small danger-text">Your home server answered, but its library couldn’t be read (${esc(bs.piError)}). Try Refresh, or restart the server.</p>`
+      : bs.piState === 'offline' && books.length ? offlineLine('Can’t reach your home server. Downloaded books still play; the rest need the server.') : '';
     const offlineBooks = bs.device.length || dl.all().some((r) => r.state === 'done');
     const chip = (v, label) => `<button class="bk-chip${bs.filter === v ? ' on' : ''}" data-act="filter" data-v="${v}" aria-pressed="${bs.filter === v}">${label}</button>`;
     return `<div class="wk-page bk-page">
       <div class="title-row">
         <h1 class="wk-h1">Audiobooks</h1>
         <div class="bk-head-actions">
-          ${['ok', 'error', 'offline'].includes(bs.piState) ? `<button class="ghost small" data-act="rescan" title="Look for new books on your home server">${icon('sync', { size: 16 })}Refresh</button>` : ''}
+          ${['ok', 'error'].includes(bs.piState) ? `<button class="ghost small" data-act="rescan" title="Look for new books on your home server">${icon('sync', { size: 16 })}Refresh</button>` : ''}
           <button class="primary small" data-act="add" title="Add audiobook files from this device">${icon('plus', { size: 16 })}Add</button>
         </div>
       </div>
       ${piNote}
       <div id="bkDlBanner" class="bk-dl-banner" data-key="" hidden></div>
-      ${!books.length ? emptyHTML() : `
+      ${!books.length ? (bs.piState === 'offline' ? offlineEmptyHTML() : emptyHTML()) : `
         ${cont.length && bs.filter === 'all' ? `<div id="bkContinue"${bs.q ? ' hidden' : ''}><h2 class="wk-h2">Continue listening</h2><div class="bk-row">${cont.map(cardHTML).join('')}</div></div>` : ''}
         <div class="bk-tools">
           <input id="bkSearch" class="text-input" type="search" placeholder="Search title or author" aria-label="Search title or author" value="${esc(bs.q)}" autocomplete="off">
@@ -962,6 +1026,23 @@ export function initBooks(ctx) {
       <p class="small muted">${bs.piState === 'none'
         ? 'Files you add here stay in this browser. To have your books on every device, run the BetterNotes server on your Raspberry Pi, copy the books into its audiobooks folder (the <code>BN_AUDIOBOOKS</code> path in its <code>.env</code>, one folder or .m4b per book), and open the app from the Pi’s address.'
         : `On the home server, copy books into the audiobooks folder (one folder or .m4b per book) and press Refresh.`}</p>
+    </div>`;
+  }
+
+  /** The home server is known but not answering: one line with Retry (Refresh lives here meanwhile). */
+  const offlineLine = (text) => `<div class="bk-offline-line small" role="status">${icon('cloud-off', { size: 18 })}<span>${esc(text)}</span>
+      <button class="ghost small" data-act="rescan">${icon('sync', { size: 16 })}Retry</button></div>`;
+
+  /** Nothing to show while the server is away: say so once, instead of "your shelf is empty". */
+  function offlineEmptyHTML() {
+    return `<div class="bk-empty">
+      <div class="bk-empty-icon">${icon('cloud-off', { size: 44 })}</div>
+      <h2>Can’t reach your home server</h2>
+      <p class="muted">Downloaded books will appear here. Books on the server show up again once it’s reachable.</p>
+      <div class="bk-empty-actions">
+        <button class="primary" data-act="rescan">${icon('sync', { size: 18 })}Retry</button>
+        <button class="ghost" data-act="add">${icon('plus', { size: 18 })}Add from this device</button>
+      </div>
     </div>`;
   }
 
@@ -1077,22 +1158,25 @@ export function initBooks(ctx) {
     updatePositionState();
   }
 
-  /** The slim strip in Notes and Workouts: play/pause, skip forward, and a tap opens the player. */
+  /** Mini player and now-playing strip share their controls: skip back (with its number) and play/pause. */
+  const miniButtons = (playId) => `<button class="bk-mini-btn bk-skip" data-act="back" aria-label="Back ${skipBack()} seconds" title="Back ${skipBack()} seconds">${ICON.back}<small aria-hidden="true">${skipBack()}</small></button>
+        <button class="bk-mini-btn bk-mini-play" data-act="toggle" id="${playId}"></button>`;
+
+  /** The slim strip in Notes and Workouts: the same controls as the mini player; a tap opens the player. */
   let stripKey = '';
   function renderStrip() {
     const show = !!cur && !isVisible() && (!audio.paused || (playedThisSession && !isFinished(cur.book.id)));
     if (strip.hidden !== !show) strip.hidden = !show;
     if (!show) return;
     const n = cur.nav[navIndex()];
-    const key = `${cur.book.id}|${cur.track}|${navIndex()}|${skipFwd()}`;
+    const key = `${cur.book.id}|${cur.track}|${navIndex()}|${skipBack()}`;
     if (key !== stripKey) {
       stripKey = key;
       strip.innerHTML = `<button class="bk-mini-main" data-act="player" aria-label="Open player: ${esc(cur.book.title)}">
           ${coverHTML(cur.book, 'tiny')}
           <span class="bk-mini-text" aria-hidden="true"><b>${esc(cur.book.title)}</b><span class="muted">${esc(n && cur.nav.length > 1 ? n.title : cur.book.author)}</span></span>
         </button>
-        <button class="bk-mini-btn bk-mini-play" data-act="toggle" id="npPlay"></button>
-        <button class="bk-mini-btn bk-skip" data-act="fwd" aria-label="Forward ${skipFwd()} seconds" title="Forward ${skipFwd()} seconds">${ICON.fwd}<small aria-hidden="true">${skipFwd()}</small></button>
+        ${miniButtons('npPlay')}
         <div class="bk-mini-bar" aria-hidden="true"><i id="npFill"></i></div>`;
     }
     setPlayButton($('#npPlay'));
@@ -1115,8 +1199,7 @@ export function initBooks(ctx) {
           ${coverHTML(cur.book, 'tiny')}
           <span class="bk-mini-text" aria-hidden="true"><b>${esc(cur.book.title)}</b><span class="muted">${esc(n && cur.nav.length > 1 ? n.title : cur.book.author)}</span></span>
         </button>
-        <button class="bk-mini-btn" data-act="back" aria-label="Back ${skipBack()} seconds" title="Back ${skipBack()} seconds">${ICON.back}</button>
-        <button class="bk-mini-btn bk-mini-play" data-act="toggle" id="bkMiniPlay"></button>
+        ${miniButtons('bkMiniPlay')}
         <div class="bk-mini-bar" aria-hidden="true"><i id="bkMiniFill"></i></div>`;
     }
     setPlayButton($('#bkMiniPlay'));
@@ -1159,7 +1242,7 @@ export function initBooks(ctx) {
       : b.offline || !onServer(b.id) ? (st.state === 'done' ? 'Downloaded · not on your home server right now' : 'Not on your home server right now')
       : `On your home server: <code>${esc(b.path)}</code>${st.state === 'done' ? ' · Downloaded' : ''}`;
     const dlItems = b.source !== 'pi' ? ''
-      : st.state === 'none' ? (onServer(b.id) ? `<button class="bk-list-item" data-act="dl-start" data-id="${esc(b.id)}">${icon('download')}Download to this device</button>` : '')
+      : st.state === 'none' ? (onServer(b.id) && !needsServer(b) ? `<button class="bk-list-item" data-act="dl-start" data-id="${esc(b.id)}">${icon('download')}Download to this device</button>` : '')
       : st.state === 'done' ? `<button class="bk-list-item danger-text" data-act="dl-remove" data-id="${esc(b.id)}">${icon('trash')}Remove download (${fmtSize(st.bytes)})</button>`
       : `${st.state === 'paused' ? `<button class="bk-list-item" data-act="dl-resume" data-id="${esc(b.id)}">${icon('download')}Resume download</button>` : ''}<button class="bk-list-item" data-act="dl-cancel" data-id="${esc(b.id)}">${icon('close')}Cancel download</button>`;
     openSheet(`${sheetHead(esc(b.title))}

@@ -48,6 +48,13 @@ export function toast(message, opts = {}) {
   return { close };
 }
 
+/** Close whatever toast is showing (e.g. when switching modes, where it no longer applies). */
+export function closeToast() {
+  clearTimeout(toastTimer);
+  const region = $('#toast');
+  if (region) region.innerHTML = '';
+}
+
 /* ---------------- Confirm and prompt sheets ---------------- */
 
 let sheetSeq = 0;
@@ -94,6 +101,31 @@ export function confirmSheet({ title, body = '', confirmLabel = 'OK', cancelLabe
       // For something destructive, the safe choice gets focus.
       focus: danger ? '.sheet-cancel' : '.sheet-ok',
       onClose: (dlg) => resolve(dlg.returnValue === 'ok'),
+    });
+  });
+}
+
+/**
+ * A sheet with several answers, for when "Cancel" alone would be ambiguous. Each choice is a
+ * button; Esc, a backdrop tap and the cancel button resolve null, so dismissing never picks one.
+ *   choiceSheet({ title, body, choices: [{ value: 'count', label: 'Count them', primary: true }, …], cancelLabel: 'Keep logging' })
+ * @returns {Promise<string|null>}
+ */
+export function choiceSheet({ title, body = '', choices = [], cancelLabel = 'Cancel' } = {}) {
+  return new Promise((resolve) => {
+    openSheetDialog((id) => `<form method="dialog" class="sheet">
+        <h2 id="${id}-title" class="sheet-title">${esc(title)}</h2>
+        ${body ? `<p class="sheet-body">${esc(body)}</p>` : ''}
+        <div class="sheet-actions sheet-choices">
+          ${choices.map((c) => `<button type="submit" value="${esc(c.value)}" class="${c.danger ? 'danger' : c.primary ? 'primary' : 'ghost'}">${esc(c.label)}</button>`).join('')}
+          <button type="button" data-cancel class="sheet-cancel sheet-quiet">${esc(cancelLabel)}</button>
+        </div>
+      </form>`, {
+      focus: '.primary, .sheet-cancel',
+      onClose: (dlg) => {
+        const v = dlg.returnValue;
+        resolve(choices.some((c) => String(c.value) === v) ? v : null);
+      },
     });
   });
 }
@@ -235,6 +267,18 @@ export function initChrome() {
     strip.classList.toggle('np-pinned', strip.parentElement === document.body);
   }
 
+  // In Books the timer is a slim row docked in the pane's own flow, just above the mini player
+  // and tabs: it shrinks the page instead of floating over the player's controls, and it takes
+  // less height than a floating pill plus its gap. Everywhere else it floats as a pill.
+  function placeTimer() {
+    const pane = $('#booksPane');
+    const mini = $('#bkMini');
+    const dock = app.dataset.mode === 'books' && pane && mini;
+    if (dock && bar.parentElement !== pane) mini.before(bar);
+    else if (!dock && bar.parentElement !== document.body) document.body.append(bar);
+    if (bar.classList.contains('docked') !== !!dock) bar.classList.toggle('docked', !!dock);
+  }
+
   function activePane() {
     const mode = app.dataset.mode;
     if (mode === 'workouts') return $('#workoutPane');
@@ -246,19 +290,24 @@ export function initChrome() {
   function measure() {
     queued = false;
     placeStrip();
+    placeTimer();
     const set = (k, v) => { if (root.style.getPropertyValue(k) !== v) root.style.setProperty(k, v); };
     const stripPinned = strip.classList.contains('np-pinned') && !strip.hidden;
     set('--strip-h', stripPinned ? `${strip.offsetHeight}px` : '0px');
     const vh = innerHeight;
     let top = vh;
-    document.querySelectorAll('[data-bottom-chrome]').forEach((el) => {
+    const docked = bar.classList.contains('docked');
+    document.querySelectorAll(docked ? '[data-bottom-chrome], #timerBar' : '[data-bottom-chrome]').forEach((el) => {
       if (el.hidden || !el.getClientRects().length) return;
       const r = el.getBoundingClientRect();
       if (r.height && r.bottom > vh / 2) top = Math.min(top, r.top);
     });
     set('--bottom-chrome', `${Math.max(0, Math.round(vh - top))}px`);
-    const th = !bar.hidden && bar.getClientRects().length ? bar.offsetHeight : 0;
+    // A docked timer is part of the bottom chrome above; only a floating one needs room of its own.
+    const th = !docked && !bar.hidden && bar.getClientRects().length ? bar.offsetHeight : 0;
     set('--timer-h', `${th}px`);
+    // Docked in Books: the player's cover gives up that height so its controls still fit.
+    set('--timer-dock', docked && !bar.hidden && bar.getClientRects().length ? `${bar.offsetHeight}px` : '0px');
     set('--timer-stack', th ? `${th + 10}px` : '0px');
     set('--overlay-clear', th ? `${th + 24}px` : '0px');
     const pane = activePane();

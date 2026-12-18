@@ -4,6 +4,10 @@
 import { schedulePush, cancelPush, pushEnabled } from './push.js';
 
 const SAVE_KEY = 'bn.timer';
+// A timer found finished on reopen (or after the phone slept) alerts only if it ended this recently.
+// Older than SHOW_DONE_MS, it isn't shown as "Rest over" at all: the push alert already told you.
+const ALERT_GRACE_MS = 5000;
+const SHOW_DONE_MS = 10000;
 const listeners = new Set();
 let loop = null;
 let audio = null;
@@ -111,6 +115,9 @@ function syncPush() {
   schedulePush(jobs.slice(0, 60));
 }
 
+// Chrome refuses (and logs) vibrate() before the first tap on the page, e.g. right after a reload.
+const buzz = (pattern) => { if (navigator.userActivation?.hasBeenActive !== false) navigator.vibrate?.(pattern); };
+
 async function localNotify(title, body) {
   if (pushEnabled() || document.visibilityState === 'visible') return; // server push covers it
   try {
@@ -123,12 +130,12 @@ async function localNotify(title, body) {
 function onPhaseEnd(final) {
   if (final) {
     beep(1046, 220); beep(1318, 220, 0.25); beep(1568, 400, 0.5);
-    navigator.vibrate?.([300, 120, 300, 120, 500]);
+    buzz([300, 120, 300, 120, 500]);
     localNotify(s.rest ? 'Rest over' : s.kind === 'countdown' ? `${s.label} done` : 'Intervals complete', s.rest ? `Next: ${s.label}${s.note ? `, ${s.note}` : ''}` : 'Time for your next set.');
   } else {
     const next = s.phases[s.idx];
     beep(next.kind === 'work' ? 1318 : 660, 350);
-    navigator.vibrate?.([250, 100, 250]);
+    buzz([250, 100, 250]);
     localNotify(phaseTitle(s.idx), `${next.secs}s`);
   }
 }
@@ -139,12 +146,15 @@ function tick() {
     const now = Date.now();
     while (s.running && now >= s.phaseEnd) {
       if (s.idx + 1 >= s.phases.length) {
+        // When it really ended, not when we noticed (the app may have been closed or asleep).
+        const endedAt = s.phaseEnd;
         s.running = false;
-        s.finishedAt = now;
+        s.finishedAt = endedAt;
         s.remaining = 0;
         stopLoop();
         setWake(false);
-        onPhaseEnd(true);
+        if (now - endedAt < ALERT_GRACE_MS) onPhaseEnd(true);
+        else if (now - endedAt >= SHOW_DONE_MS) Object.assign(s, { kind: null, label: '', note: '', rest: false, phases: [], idx: 0, finishedAt: 0, swElapsed: 0 });
       } else {
         s.idx += 1;
         s.phaseEnd += s.phases[s.idx].secs * 1000;
@@ -324,6 +334,8 @@ try {
   if (saved && saved.kind) {
     Object.assign(s, saved);
     if (s.running) { startLoop(); tick(); }
+    // Finished before the app was closed: nothing left to show once the "done" moment has passed.
+    else if (s.finishedAt && !s.remaining && Date.now() - s.finishedAt >= SHOW_DONE_MS) Object.assign(s, { kind: null, label: '', note: '', rest: false, phases: [], idx: 0, finishedAt: 0 });
   }
 } catch { /* ignore */ }
 

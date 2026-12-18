@@ -64,7 +64,10 @@ export async function syncNow(opts) {
     if (!health) {
       // serverHealth() retries a failed check by itself, with backoff.
       if (!knownServer()) return setStatus('local', 'No home server. Notes are stored in this browser only.');
-      return setStatus('error', healthError() === 'network' ? 'Home server not reachable.' : 'No answer from the home server.');
+      // Away from home or the Pi is off: normal, not an error. A server that answers wrongly is one.
+      return healthError() === 'network'
+        ? setStatus('unreachable', 'Home server not reachable.')
+        : setStatus('error', 'The home server didn’t answer properly.');
     }
     setStatus('syncing');
 
@@ -124,7 +127,9 @@ export async function syncNow(opts) {
     if (err.reset) { again = true; return; } // everything is queued again; the next run uploads it
     console.warn('Sync failed', err);
     if (err.code !== 401) recheck = true; // maybe a different or reset server: ask it again next time
-    setStatus(err.code === 401 ? 'auth' : 'error', err.message);
+    // fetch() rejects with a TypeError when the connection drops: unreachable, not a server error.
+    const lost = err instanceof TypeError;
+    setStatus(err.code === 401 ? 'auth' : lost ? 'unreachable' : 'error', lost ? 'Home server not reachable.' : err.message);
   } finally {
     running = false;
     if (again) { again = false; setTimeout(syncNow, 200); }

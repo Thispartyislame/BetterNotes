@@ -5,7 +5,7 @@ import { CATEGORIES, EXERCISES, BUILTIN_ROUTINES } from './exercises.js';
 import { timer, fmtClock } from './timer.js';
 import { pushStatus, enablePush, disablePush, schedulePush } from './push.js';
 import { icon } from './icons.js';
-import { confirmSheet, popMenu } from './ui.js';
+import { confirmSheet, choiceSheet, popMenu } from './ui.js';
 
 const $ = (s) => document.querySelector(s);
 const REST_OPTIONS = [0, 30, 45, 60, 75, 90, 120, 150, 180, 240, 300];
@@ -95,6 +95,7 @@ export function initWorkouts(ctx) {
   const num = (v) => (v === '' || v == null || isNaN(+v) ? null : +v);
   const fmtDate = (ts, opts = { weekday: 'short', month: 'short', day: 'numeric' }) => new Date(ts).toLocaleDateString([], opts);
   const fmtDur = (ms) => {
+    if (!(ms >= 60000)) return '<1 min';
     const m = Math.round(ms / 60000);
     return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m} min`;
   };
@@ -235,12 +236,18 @@ export function initWorkouts(ctx) {
     let countThem = false;
     if (unchecked.length) {
       const n = unchecked.length;
-      countThem = await confirmSheet({
+      // Three real answers. Esc, a backdrop tap or "Keep logging" saves nothing and changes nothing.
+      const choice = await choiceSheet({
         title: n === 1 ? '1 set isn’t checked off' : `${n} sets aren’t checked off`,
         body: n === 1 ? 'It has numbers in it. Count it as done, or leave it out of the saved workout?' : 'They have numbers in them. Count them as done, or leave them out of the saved workout?',
-        confirmLabel: n === 1 ? 'Count it' : 'Count them',
-        cancelLabel: n === 1 ? 'Leave it out' : 'Leave them out',
+        choices: [
+          { value: 'count', label: n === 1 ? 'Count it and finish' : 'Count them and finish', primary: true },
+          { value: 'leave', label: n === 1 ? 'Leave it out and finish' : 'Leave them out and finish' },
+        ],
+        cancelLabel: 'Keep logging',
       });
+      if (!choice || active() !== w) return;
+      countThem = choice === 'count';
     }
     const counts = (s) => s.done || (countThem && unchecked.includes(s));
     if (!w.entries.some((e) => e.sets.some(counts))) {
@@ -254,6 +261,8 @@ export function initWorkouts(ctx) {
       return ok ? discardWorkout(true) : undefined;
     }
     if (active() !== w) return; // changed by another device while the sheet was open
+    // Exactly as it was, for Reopen on the toast.
+    const before = JSON.parse(JSON.stringify(w));
     if (countThem) unchecked.forEach((s) => (s.done = true));
     w.entries.forEach((e) => (e.sets = e.sets.filter((s) => s.done)));
     w.entries = w.entries.filter((e) => e.sets.length);
@@ -267,7 +276,21 @@ export function initWorkouts(ctx) {
     ws.detailId = w.id;
     render();
     content.scrollTop = 0;
-    toast(`Workout saved: ${plural(doneSets(w), 'set')} in ${fmtDur(w.endedAt - w.startedAt)}`);
+    toast(`Workout saved: ${plural(doneSets(w), 'set')} in ${fmtDur(w.endedAt - w.startedAt)}`, { action: 'Reopen', duration: 8000, onAction: () => reopenWorkout(before) });
+  }
+
+  /** Undo Finish: put the workout back as the active one, with every set (ticked or not) it had. */
+  async function reopenWorkout(before) {
+    const other = active();
+    if (other && other.id !== before.id) return toast('Finish or discard your current workout first.');
+    const rec = { ...JSON.parse(JSON.stringify(before)), endedAt: null, updatedAt: Date.now() };
+    ws.workouts = [...ws.workouts.filter((x) => x.id !== rec.id), rec];
+    await db.save('workouts', rec);
+    activeBase = { id: rec.id, json: JSON.stringify(rec) };
+    ws.detailId = null;
+    setView('workout');
+    render();
+    toast('Workout reopened');
   }
 
   async function discardWorkout(skipConfirm) {
@@ -561,7 +584,7 @@ export function initWorkouts(ctx) {
         const m = new Date(w.startedAt).toLocaleDateString([], { month: 'long', year: 'numeric' });
         const head = m !== month ? `<h2 class="wk-h2">${esc((month = m))}</h2>` : '';
         return `${head}<button class="hist-item" data-action="open-workout" data-id="${esc(w.id)}">
-          <span class="hist-main"><span class="card-title">${esc(w.name)}</span><span class="muted small">${esc(fmtDate(w.startedAt))} · ${fmtDur(w.endedAt - w.startedAt)}</span></span>
+          <span class="hist-main"><span class="card-title">${esc(w.name)}</span><span class="muted small hist-date">${esc(fmtDate(w.startedAt))} · ${esc(fmtDur(w.endedAt - w.startedAt))}</span></span>
           <span class="hist-stats small"><span>${plural(w.entries.length, 'exercise')}</span><span>${plural(doneSets(w), 'set')}</span>${volume(w) ? `<span>${Math.round(volume(w)).toLocaleString()} ${unit()}</span>` : ''}</span>
           ${icon('chevron-right', { size: 18, cls: 'hist-go' })}
         </button>`;
@@ -579,7 +602,7 @@ export function initWorkouts(ctx) {
       <h1 class="wk-h1 dup-title">${esc(w.name)}</h1>
       <div class="muted">${esc(new Date(w.startedAt).toLocaleString([], { dateStyle: 'full', timeStyle: 'short' }))}</div>
       <div class="stat-row">
-        <div class="stat"><b>${fmtDur((w.endedAt || Date.now()) - w.startedAt)}</b><span>duration</span></div>
+        <div class="stat"><b>${esc(fmtDur((w.endedAt || Date.now()) - w.startedAt))}</b><span>duration</span></div>
         <div class="stat"><b>${n}</b><span>${n === 1 ? 'set' : 'sets'}</span></div>
         <div class="stat"><b>${Math.round(volume(w)).toLocaleString()}</b><span>${unit()} volume</span></div>
       </div>
@@ -704,7 +727,7 @@ export function initWorkouts(ctx) {
   function renderLibrary() {
     return `<div class="wk-page">
       <div class="title-row"><h1 class="wk-h1 dup-title">Exercises</h1><button class="ghost small with-icon" data-action="new-exercise">${icon('plus', { size: 18 })}Custom exercise</button></div>
-      <input class="text-input" type="search" data-field="libq" aria-label="Search exercises" placeholder="Search ${allExercises().length} exercises, machines or muscles…" value="${esc(ws.lib.q)}">
+      <input class="text-input" type="search" data-field="libq" aria-label="Search exercises" placeholder="Search name, machine or muscle" value="${esc(ws.lib.q)}">
       ${catChips(ws.lib.cat, 'lib-cat', 'Exercise category')}
       <div id="libList"></div>
     </div>`;
@@ -737,7 +760,7 @@ export function initWorkouts(ctx) {
   function openPicker(target) {
     ws.picker = { target, q: '', cat: 'all', added: new Set() };
     openModal(`<div class="modal-head"><h2>Add exercises</h2><button class="primary small" data-action="close-modal">Done</button></div>
-      <input class="text-input" type="search" data-field="pickq" aria-label="Search exercises" placeholder="Search exercises, machines or muscles…">
+      <input class="text-input" type="search" data-field="pickq" aria-label="Search exercises" placeholder="Search name, machine or muscle">
       <div id="pickChips"></div>
       <div id="pickList" class="modal-list"></div>`, '[data-field="pickq"]');
     renderPickList();
@@ -799,6 +822,19 @@ export function initWorkouts(ctx) {
   }
 
   /* ---------- timer UI ---------- */
+  // Which tab of the timer screen a timer belongs to. Rest presets and rests between sets are 'rest'.
+  const kindOf = (st) => (st.kind === 'countdown' ? (st.rest || st.label === 'Rest' ? 'rest' : 'countdown') : st.kind);
+  const KIND_NAME = { rest: 'rest', countdown: 'countdown', intervals: 'interval timer', stopwatch: 'stopwatch' };
+  /** The timer screen's dial shows the timer only on its own tab; other tabs start from Ready. */
+  const timerOnTab = () => !!timer.state.kind && kindOf(timer.state) === ws.tmode;
+  // A timer that starts (from a set, a preset or another device's tab) selects its own tab.
+  let lastKind = null;
+  function followTimerKind() {
+    const k = timer.state.kind ? kindOf(timer.state) : null;
+    if (k && k !== lastKind && timer.state.running) ws.tmode = k;
+    lastKind = k;
+  }
+
   function renderTimer() {
     const tabs = [['rest', 'Rest'], ['countdown', 'Countdown'], ['intervals', 'Intervals'], ['stopwatch', 'Stopwatch']];
     const setup = {
@@ -837,6 +873,7 @@ export function initWorkouts(ctx) {
           <button class="t-quiet with-icon" data-action="t-stop">${icon('restart', { size: 16 })}<span>Reset</span></button>
         </div>
       </div>
+      <p id="tNote" class="muted small center" hidden></p>
       <div id="tSetup">${setup}</div>
       <div class="toggle-row"><label><input type="checkbox" data-field="sound" ${ls.get('bn.sound') !== 'off' ? 'checked' : ''}> Beeps</label></div>
       <section class="watch-card" id="pushCard" aria-label="Apple Watch and lock-screen alerts">${pushLine('Checking alerts…', false)}</section>
@@ -882,11 +919,21 @@ export function initWorkouts(ctx) {
   }
 
   function updateTimerUI() {
-    const st = timer.state;
-    const ms = timer.display();
+    const real = timer.state;
+    const mine = timerOnTab();
+    // Another tab's timer (running or finished): this dial shows its own Ready state, and the
+    // floating bar shows the other one (see updateBar).
+    const st = mine ? real : { kind: null, phases: [], idx: 0, running: false, finishedAt: 0, rest: false, label: '', note: '' };
+    const ms = mine ? timer.display() : 0;
     const face = $('#timerFace');
     if (face) {
-      const finished = !st.running && st.finishedAt && !timer.display();
+      const note = $('#tNote');
+      const other = !mine && timer.active();
+      if (note) {
+        note.hidden = !other;
+        if (other) note.textContent = `A ${KIND_NAME[kindOf(real)]} is running. Starting this one replaces it.`;
+      }
+      const finished = !st.running && st.finishedAt && !ms;
       $('#tTime').textContent = fmtClock(ms);
       $('#tLabel').textContent = !st.kind ? 'Ready' : finished ? (st.rest ? 'Rest over' : 'Done') : st.kind === 'intervals' ? st.phases[st.idx]?.label : st.rest ? 'Rest' : st.label;
       const p = st.phases[st.idx];
@@ -901,7 +948,7 @@ export function initWorkouts(ctx) {
       ring.style.strokeDashoffset = String(100 - frac * 100);
       ring.classList.toggle('empty', frac < 0.005 && !finished);
       const ctl = $('#tControls');
-      ctl.classList.toggle('idle', !timer.active());
+      ctl.classList.toggle('idle', !mine || !timer.active());
       ctl.classList.toggle('stopwatch', st.kind === 'stopwatch');
       const tg = $('#tToggle');
       const want = st.running ? 'pause' : 'play';
@@ -923,7 +970,8 @@ export function initWorkouts(ctx) {
     const bar = $('#timerBar');
     const st = timer.state;
     const recentDone = st.kind && !st.running && st.finishedAt && Date.now() - st.finishedAt < 10000;
-    const onTimerView = isVisible() && ws.view === 'timer';
+    // On the timer screen the dial shows the timer, unless another tab is selected: then the bar does.
+    const onTimerView = isVisible() && ws.view === 'timer' && (!st.kind || kindOf(st) === ws.tmode);
     const show = !!st.kind && (timer.active() || recentDone) && !onTimerView;
     bar.hidden = !show;
     if (!show) return;
@@ -942,12 +990,12 @@ export function initWorkouts(ctx) {
         bar.innerHTML = `<button class="tb-main" data-t="open" aria-label="${esc(`${msg}. ${next ? `Next: ${next}. ` : ''}Open timer`)}">${icon('check', { size: 20 })}<span class="tb-text"><span class="tb-name">${esc(msg)}</span>${next ? `<span class="tb-next">${esc(next)}</span>` : ''}</span></button>
           <span class="tb-div" aria-hidden="true"></span><button data-t="dismiss" class="tb-stop" aria-label="Dismiss" title="Dismiss">${icon('close', { size: 18 })}</button>`;
         clearTimeout(barHideTimer);
-        barHideTimer = setTimeout(updateBar, 10100);
+        barHideTimer = setTimeout(updateBar, Math.max(100, 10100 - (Date.now() - st.finishedAt)));
       } else {
         bar.innerHTML = `<button class="tb-main" data-t="open" id="tbMain"><span class="tb-time" id="tbTime"></span><span class="tb-text"><span class="tb-name" id="tbName"></span><span class="tb-next" id="tbNext"></span></span></button>
-           ${adj ? `<button data-t="-15" aria-label="15 seconds less" title="15 seconds less">${icon('minus15', { size: 24 })}</button>` : ''}
+           ${adj ? `<button data-t="-15" class="tb-adj" aria-label="15 seconds less" title="15 seconds less">${icon('minus15', { size: 24 })}</button>` : ''}
            <button data-t="toggle" aria-label="${st.running ? 'Pause' : 'Resume'}" title="${st.running ? 'Pause' : 'Resume'}">${icon(st.running ? 'pause' : 'play', { size: 22 })}</button>
-           ${adj ? `<button data-t="+15" aria-label="15 seconds more" title="15 seconds more">${icon('plus15', { size: 24 })}</button>` : ''}
+           ${adj ? `<button data-t="+15" class="tb-adj" aria-label="15 seconds more" title="15 seconds more">${icon('plus15', { size: 24 })}</button>` : ''}
            <span class="tb-div" aria-hidden="true"></span>
            <button data-t="stop" class="tb-stop" aria-label="Stop timer" title="Stop timer">${icon('close', { size: 18 })}</button>`;
       }
@@ -967,14 +1015,21 @@ export function initWorkouts(ctx) {
   $('#timerBar').addEventListener('click', (e) => {
     const t = e.target.closest('[data-t]')?.dataset.t;
     if (!t) return;
-    if (t === 'open') ctx.openWorkouts('timer');
+    if (t === 'open') { if (timer.state.kind) ws.tmode = kindOf(timer.state); ctx.openWorkouts('timer'); }
     else if (t === 'toggle') timer.toggle();
     else if (t === 'stop') stopTimer(timer.state.rest ? 'Rest stopped' : 'Timer stopped');
     else if (t === 'dismiss') timer.stop();
     else timer.adjust(+t);
   });
 
-  timer.subscribe(() => (ws.view === 'timer' && isVisible() ? updateTimerUI() : updateBar()));
+  timer.subscribe(() => {
+    const was = ws.tmode;
+    followTimerKind();
+    if (ws.view === 'timer' && isVisible()) {
+      if (was !== ws.tmode) render(); // a timer of another kind started: show its tab
+      else updateTimerUI();
+    } else updateBar();
+  });
 
   function updateElapsed() {
     const el = $('#wkElapsed');
