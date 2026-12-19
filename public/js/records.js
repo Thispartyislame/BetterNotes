@@ -238,6 +238,17 @@ export function fmtSecs(s) {
   const ss = String(s % 60).padStart(2, '0');
   return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
 }
+/**
+ * A length of time in words, the one style the whole app uses (workouts and audiobooks):
+ * "<1 min", "54 min", "1 h", "1 h 6 min", "12 h 4 min". Rounded to the minute.
+ */
+export function fmtDuration(secs) {
+  if (!(secs >= 60)) return '<1 min';
+  const m = Math.round(secs / 60);
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
+}
 /** Pace in minutes per mile/km as 9:05. */
 export const fmtPace = (minPer) => fmtSecs(minPer * 60).replace(/s$/, '').replace(/^(\d+)$/, '0:$1');
 

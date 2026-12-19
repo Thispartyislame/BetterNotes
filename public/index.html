@@ -65,8 +65,8 @@
   <section id="listPane" aria-label="Note list">
     <header class="list-head">
       <button id="menuBtn" class="icon-btn mobile-only" title="Menu" aria-label="Menu"><span data-icon="menu"></span></button>
-      <div class="list-heading">
-        <h2 id="listTitle">All notes</h2>
+      <div class="list-heading bar-title">
+        <div class="title-line"><h2 id="listTitle">All notes</h2><button class="mode-chev" aria-label="Switch mode: Notes, Workouts or Books" title="Switch mode" aria-haspopup="menu" aria-expanded="false"><span data-icon="chevron-down" data-icon-size="18"></span></button></div>
         <span id="listCount" class="muted"></span>
       </div>
       <select id="sortSelect" title="Sort notes" aria-label="Sort notes">
@@ -80,9 +80,10 @@
       <span class="search-ico" data-icon="search" data-icon-size="18"></span>
       <input id="search" type="search" placeholder="Search notes (press /)" aria-label="Search notes" autocomplete="off">
     </div>
+    <div id="syncLine" class="sync-line small" role="status" hidden></div>
     <button id="emptyTrashBtn" class="danger small" hidden>Empty trash</button>
     <ul id="noteList" aria-label="Notes"></ul>
-    <button id="newNoteBtn2" class="fab mobile-only" aria-label="New note" title="New note"><span data-icon="plus" data-icon-size="26"></span></button>
+    <button id="newNoteBtn2" class="fab" aria-label="New note" title="New note"><span data-icon="plus" data-icon-size="26"></span></button>
   </section>
 
   <main id="editorPane">
@@ -137,7 +138,7 @@
     <header class="wk-topbar">
       <button id="wkMenuBtn" class="icon-btn" title="Menu" aria-label="Menu"><span data-icon="menu"></span></button>
       <button id="wkTopBack" class="icon-btn" title="Back to history" aria-label="Back to history" hidden><span data-icon="back"></span></button>
-      <span id="wkTopTitle">Workout</span>
+      <div class="bar-title"><span id="wkTopTitle">Workout</span><button class="mode-chev" aria-label="Switch mode: Notes, Workouts or Books" title="Switch mode" aria-haspopup="menu" aria-expanded="false"><span data-icon="chevron-down" data-icon-size="18"></span></button></div>
       <button class="sync-chip" data-status="local" aria-label="Sync status"></button>
     </header>
     <div id="wkContent" class="wk-content"></div>
@@ -152,7 +153,7 @@
   <main id="booksPane">
     <header class="wk-topbar">
       <button id="bkMenuBtn" class="icon-btn" title="Menu" aria-label="Menu"><span data-icon="menu"></span></button>
-      <span id="bkTopTitle">Audiobooks</span>
+      <div class="bar-title"><span id="bkTopTitle">Audiobooks</span><button class="mode-chev" aria-label="Switch mode: Notes, Workouts or Books" title="Switch mode" aria-haspopup="menu" aria-expanded="false"><span data-icon="chevron-down" data-icon-size="18"></span></button></div>
       <button class="sync-chip" data-status="local" aria-label="Sync status"></button>
       <button id="bkTopMore" class="icon-btn" data-act="more" aria-label="More options" title="More options" aria-haspopup="menu" aria-expanded="false" hidden><span data-icon="more"></span></button>
     </header>

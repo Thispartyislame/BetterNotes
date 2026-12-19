@@ -13,7 +13,6 @@ const dot = (cx, cy, r = 1.6) => `<circle cx="${cx}" cy="${cy}" r="${r}" ${F}/>`
 const CLOUD = 'M7 18.5h10.5a4 4 0 0 0 .7-7.94A6 6 0 0 0 6.6 9.2 4.7 4.7 0 0 0 7 18.5z';
 const ARC_BACK = 'M4.6 13.5a7.6 7.6 0 1 0 1.9-6.6M5.6 3.2v4.4H10';
 const ARC_FWD = 'M19.4 13.5a7.6 7.6 0 1 1-1.9-6.6M18.4 3.2v4.4H14';
-const num = (n) => `<text x="12" y="16.2" ${F} font-size="7.6" font-weight="700" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif">${n}</text>`;
 
 export const ICONS = {
   // modes and navigation
@@ -69,7 +68,8 @@ export const ICONS = {
   clock: '<circle cx="12" cy="12" r="8.5"/>' + line('M12 7.5V12l3 2'),
   timer: '<circle cx="12" cy="13.5" r="7.5"/>' + line('M12 13.5V9.8M10 2.5h4M18.3 6.7l1.5-1.5'),
   routines: line('M9 4H7.5A2.5 2.5 0 0 0 5 6.5v12A2.5 2.5 0 0 0 7.5 21h9a2.5 2.5 0 0 0 2.5-2.5v-12A2.5 2.5 0 0 0 16.5 4H15M9 11h6M9 15h4') + '<rect x="9" y="2.5" width="6" height="3.2" rx="1"/>',
-  exercises: line('M9 8.6V7a3 3 0 0 1 6 0v1.6M7.4 9h9.2a6.6 6.6 0 0 1 1.4 4.1A6 6 0 0 1 12 19.2a6 6 0 0 1-6-6.1A6.6 6.6 0 0 1 7.4 9zM8.5 21h7'),
+  // A person pressing a barbell overhead: "the moves", next to the dumbbell that means a workout.
+  exercises: '<circle cx="12" cy="8" r="1.6"/>' + line('M3 4h18M4.25 2.25v3.5M19.75 2.25v3.5M5.8 4l4.2 7M18.2 4L14 11M10 11l.5 4.5h3l.5-4.5M10.5 15.5l-2 5.5M13.5 15.5l2 5.5'),
   trophy: line('M7.5 4h9v5.5a4.5 4.5 0 0 1-9 0zM7.5 6.5h-3v1.2a3.3 3.3 0 0 0 3.6 3.3M16.5 6.5h3v1.2a3.3 3.3 0 0 1-3.6 3.3M12 14v4M8 20.5h8M9.5 18h5'),
   list: line('M9 6h11M9 12h11M9 18h11') + dot(4.5, 6, 1.1) + dot(4.5, 12, 1.1) + dot(4.5, 18, 1.1),
   // editor
@@ -102,8 +102,6 @@ export const ICONS = {
   next: '<rect ' + F + ' x="16.6" y="5" width="2.4" height="14" rx="1"/><path ' + F + ' d="M5 6.3v11.4a1 1 0 0 0 1.56.83l8.3-5.7a1 1 0 0 0 0-1.66l-8.3-5.7A1 1 0 0 0 5 6.3z"/>',
   'skip-back': line(ARC_BACK),
   'skip-forward': line(ARC_FWD),
-  minus15: line(ARC_BACK) + num(15),
-  plus15: line(ARC_FWD) + num(15),
   sleep: line('M20 14.6A8.2 8.2 0 0 1 9.4 4a8.2 8.2 0 1 0 10.6 10.6z'),
 };
 

@@ -6,7 +6,7 @@ import { timer, fmtClock } from './timer.js';
 import { pushStatus, enablePush, disablePush, schedulePush } from './push.js';
 import { icon } from './icons.js';
 import { confirmSheet, choiceSheet, popMenu, chipFade } from './ui.js';
-import { createRecords, LABELS, fmtValue, fmtSetValues, fmtNum, fmtSecs, bestSet, sessionPRs } from './records.js';
+import { createRecords, LABELS, fmtValue, fmtSetValues, fmtNum, fmtSecs, fmtDuration, bestSet, sessionPRs } from './records.js';
 import { lineChart } from './chart.js';
 
 const $ = (s) => document.querySelector(s);
@@ -92,6 +92,7 @@ export function initWorkouts(ctx) {
   const prToasted = new Set();
   // Progress chart range in the exercise sheet: '3m' | '1y' | 'all' (null: pick from the data).
   let progRange = null;
+  let progFor = null; // the exercise whose sheet progRange belongs to
 
   /* ---------- helpers ---------- */
   const unit = () => settings().units;
@@ -103,11 +104,12 @@ export function initWorkouts(ctx) {
   const routines = () => [...ws.routines.sort((a, b) => a.name.localeCompare(b.name)), ...BUILTIN_ROUTINES];
   const num = (v) => (v === '' || v == null || isNaN(+v) ? null : +v);
   const fmtDate = (ts, opts = { weekday: 'short', month: 'short', day: 'numeric' }) => new Date(ts).toLocaleDateString([], opts);
-  const fmtDur = (ms) => {
-    if (!(ms >= 60000)) return '<1 min';
-    const m = Math.round(ms / 60000);
-    return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m} min`;
-  };
+  const fmtDur = (ms) => fmtDuration(ms / 1000);
+
+  // ±15 s on the timer screen and the timer bar: written out with the unit, so they can't be read as
+  // the audiobook player's skip buttons.
+  const ADJ_LESS = '<span class="adj-txt" aria-hidden="true">−15<small>s</small></span>';
+  const ADJ_MORE = '<span class="adj-txt" aria-hidden="true">+15<small>s</small></span>';
 
   /** A name with an icon after it that never wraps onto a line of its own: it stays with the last word. */
   const nameWithIcon = (name, ico) => {
@@ -172,7 +174,9 @@ export function initWorkouts(ctx) {
     get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
     set: (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* ignore */ } },
   };
-  const restText = (secs) => (secs ? `Rest ${fmtClock(secs * 1000)}` : 'Rest off');
+  // "Rest 1:30" / "Rest off". On a phone the chip sits in the exercise's header row and drops the
+  // word "Rest" (the timer icon and its label say it).
+  const restText = (secs) => `<span class="rest-word">Rest </span>${secs ? fmtClock(secs * 1000) : '<span class="rest-off">off</span>'}`;
   const doneSets = (w) => w.entries.reduce((a, e) => a + e.sets.filter((s) => s.done).length, 0);
 
   /* ---------- personal records ---------- */
@@ -583,14 +587,34 @@ export function initWorkouts(ctx) {
     const thisWeek = done.filter((w) => w.startedAt >= weekStart.getTime()).length;
     const last = [...done].sort((a, b) => b.startedAt - a.startedAt)[0];
     const mine = [...ws.routines].sort((a, b) => a.name.localeCompare(b.name));
+    // The owner's own last workouts (one per routine or name), ready to do again.
+    const recent = [];
+    const seen = new Set();
+    for (const w of [...done].sort((a, b) => b.startedAt - a.startedAt)) {
+      const key = w.routineId || (w.name || '').trim().toLowerCase();
+      if (seen.has(key) || !w.entries.length) continue;
+      seen.add(key);
+      recent.push(w);
+      if (recent.length === 3) break;
+    }
+    const recentRow = (w) => {
+      const names = [...new Set(w.entries.map((e) => exById(e.exerciseId).name))];
+      return `<div class="recent-wk">
+        <button class="hist-item" data-action="open-past" data-id="${esc(w.id)}" aria-label="${esc(`${w.name}, ${fmtDate(w.startedAt)}: open in History`)}">
+          <span class="hist-main"><span class="card-title">${esc(w.name)}</span><span class="muted small hist-date">${esc(fmtDate(w.startedAt))} · ${esc(plural(names.length, 'exercise'))}</span></span>
+        </button>
+        <button class="ghost with-icon recent-repeat" data-action="repeat-workout" data-id="${esc(w.id)}" aria-label="${esc(`Repeat ${w.name}`)}">${icon('restart', { size: 18 })}Repeat</button>
+      </div>`;
+    };
     return `<div class="wk-page">
-      <h1 class="wk-h1">Ready to train?</h1>
+      <h1 class="wk-h1 dup-title">Ready to train?</h1>
       <div class="stat-row">
         <div class="stat"><b>${thisWeek}</b><span>this week</span></div>
         <div class="stat"><b>${done.length}</b><span>${done.length === 1 ? 'workout' : 'workouts'} in total</span></div>
         <div class="stat"><b>${last ? esc(fmtDate(last.startedAt, { month: 'short', day: 'numeric' })) : '—'}</b><span>last workout</span></div>
       </div>
       <button class="primary big with-icon" data-action="start-empty">${icon('plus')}Start empty workout</button>
+      ${recent.length ? `<h2 class="wk-h2">Recent</h2><div class="row-group">${recent.map(recentRow).join('')}</div>` : ''}
       ${mine.length ? `<h2 class="wk-h2">My routines</h2><div class="card-grid">${mine.map((r) => routineCard(r)).join('')}</div>` : ''}
       <h2 class="wk-h2">${mine.length ? 'Built-in routines' : 'Start from a routine'}</h2>
       <div class="card-grid">${BUILTIN_ROUTINES.map((r) => routineCard(r)).join('')}</div>
@@ -655,7 +679,7 @@ export function initWorkouts(ctx) {
           <span class="entry-name">${nameWithIcon(ex.name, icon('info', { size: 16, cls: 'entry-info' }))}</span>
           ${sub ? `<span class="muted small">${esc(sub)}</span>` : ''}
         </button>
-        <button class="rest-chip" data-action="rest-menu" aria-label="Rest timer after each set: ${e.rest ? fmtClock(e.rest * 1000) : 'off'}" title="Rest timer after each set" aria-haspopup="menu" aria-expanded="false">${icon('timer', { size: 16 })}<span>${restText(e.rest)}</span></button>
+        <button class="rest-chip" data-action="rest-menu" aria-label="Rest timer after each set: ${e.rest ? fmtClock(e.rest * 1000) : 'off'}" title="Rest timer after each set" aria-haspopup="menu" aria-expanded="false">${icon('timer', { size: 16 })}<span class="rest-val">${restText(e.rest)}</span></button>
         <button class="icon-btn entry-more" data-action="entry-menu" aria-label="Options for ${esc(ex.name)}" title="Exercise options" aria-haspopup="menu" aria-expanded="false">${icon('more')}</button>
       </header>
       ${prev ? `<div class="prev-line muted small">Last time (${esc(fmtDate(prev.date, { month: 'short', day: 'numeric' }))}): ${prev.sets.map((s) => esc(fmtSet(s, ex.type))).join(', ')}</div>` : ''}
@@ -724,10 +748,10 @@ export function initWorkouts(ctx) {
         })
         .join('')}
       ${w.notes ? `<div class="card"><div class="card-title">Notes</div><p class="pre">${esc(w.notes)}</p></div>` : ''}
-      <div class="card-actions">
+      <div class="card-actions detail-actions">
         <button class="primary small with-icon" data-action="repeat-workout" data-id="${esc(w.id)}">${icon('restart', { size: 18 })}Repeat workout</button>
         <button class="ghost small" data-action="save-as-routine" data-id="${esc(w.id)}">Save as routine</button>
-        <button class="ghost small with-icon danger-text" data-action="delete-workout" data-id="${esc(w.id)}">${icon('trash', { size: 18 })}Delete</button>
+        <button class="icon-btn detail-more" data-action="detail-menu" data-id="${esc(w.id)}" aria-label="More for this workout" title="More" aria-haspopup="menu" aria-expanded="false">${icon('more')}</button>
       </div>
     </div>`;
   }
@@ -800,7 +824,8 @@ export function initWorkouts(ctx) {
         </button>`;
   }
 
-  function exerciseListHTML(list, action, added = new Set(), recent = []) {
+  /** `level`: the category labels' heading level, one below the page or sheet title they sit under. */
+  function exerciseListHTML(list, action, added = new Set(), recent = [], level = 3) {
     if (!list.length) return emptyState('search', 'No exercises match. Try a machine name or a muscle, or add a custom exercise.');
     // One grouped list per category (and Recent first), each under its section label.
     const groups = recent.length ? [{ name: 'Recent', list: recent }] : [];
@@ -809,7 +834,7 @@ export function initWorkouts(ctx) {
       if (e.category !== cat) groups.push({ name: catName((cat = e.category)), list: [] });
       groups.at(-1).list.push(e);
     }
-    return groups.map((g) => `<h3 class="list-cat">${esc(g.name)}</h3><div class="row-group">${g.list.map((e) => exItem(e, action, added)).join('')}</div>`).join('');
+    return groups.map((g) => `<h${level} class="list-cat">${esc(g.name)}</h${level}><div class="row-group">${g.list.map((e) => exItem(e, action, added)).join('')}</div>`).join('');
   }
 
   /** Exercises from finished workouts, most recent first, each once. */
@@ -837,7 +862,7 @@ export function initWorkouts(ctx) {
   }
   function renderLibList() {
     const el = $('#libList');
-    if (el) el.innerHTML = exerciseListHTML(filterExercises(ws.lib.q, ws.lib.cat), 'open-ex');
+    if (el) el.innerHTML = exerciseListHTML(filterExercises(ws.lib.q, ws.lib.cat), 'open-ex', undefined, [], 2);
   }
 
   /* ---------- modal ---------- */
@@ -854,6 +879,7 @@ export function initWorkouts(ctx) {
   }
   function closeModal() {
     modal.hidden = true;
+    progFor = null;
     modalCard.innerHTML = '';
     ws.picker = null;
     if (modalReturn && document.contains(modalReturn)) modalReturn.focus({ preventScroll: true });
@@ -930,8 +956,10 @@ export function initWorkouts(ctx) {
     const all = sum.sessions.map((x, i) => ({ t: x.date, v: x.best[k]?.v, pr: sessionPRs(sum, i).includes(k) })).filter((p) => p.v != null);
     const now = Date.now();
     const inRange = (id) => { const d = RANGES.find((r) => r[0] === id)[2]; return d ? all.filter((p) => p.t >= now - d * 864e5) : all; };
-    // First look: the last year if it has a trend to show, otherwise everything.
-    const range = progRange || (inRange('1y').length >= 2 ? '1y' : 'all');
+    // First look: the shortest range that holds all of it, so five weeks of data fill the chart
+    // instead of sitting at the right edge of a year. The chips still switch.
+    const span = all.length ? now - all[0].t : 0;
+    const range = progRange || (span <= 91 * 864e5 ? '3m' : span <= 365 * 864e5 ? '1y' : 'all');
     modalCard.querySelectorAll('[data-action="prog-range"]').forEach((b) => {
       b.classList.toggle('on', b.dataset.id === range);
       b.setAttribute('aria-pressed', String(b.dataset.id === range));
@@ -965,7 +993,11 @@ export function initWorkouts(ctx) {
 
   function openExercise(exId) {
     const ex = exById(exId);
+    // A chosen chart range holds while this exercise's sheet is open; the next one fits its own data.
+    if (progFor !== exId) { progFor = exId; progRange = null; }
     const a = active();
+    // Already in the open workout: point to it instead of offering a duplicate.
+    const inWorkout = a?.entries.find((e) => e.exerciseId === ex.id);
     const cat = catName(ex.category);
     const sameAsCat = !ex.equipment || ex.equipment.trim().toLowerCase() === cat.toLowerCase();
     openModal(`<div class="modal-head"><h2>${esc(ex.name)}</h2><button class="icon-btn" data-action="close-modal" aria-label="Close" title="Close">${icon('close')}</button></div>
@@ -973,7 +1005,8 @@ export function initWorkouts(ctx) {
       <p><b>Muscles:</b> ${esc(ex.muscles.join(', '))}</p>
       ${ex.tip ? `<p class="tip"><b>Tip:</b> ${esc(ex.tip)}</p>` : ''}
       <div class="card-actions">
-        ${a ? `<button class="primary small with-icon" data-action="add-to-workout" data-id="${esc(ex.id)}">${icon('plus', { size: 18 })}Add to current workout</button>` : `<button class="primary small" data-action="start-with" data-id="${esc(ex.id)}">Start workout with this</button>`}
+        ${inWorkout ? `<span class="in-workout muted small">${icon('check', { size: 16 })}In this workout ·<button class="link-btn" data-action="goto-entry" data-id="${esc(inWorkout.id)}">Go to it</button></span>`
+          : a ? `<button class="primary small with-icon" data-action="add-to-workout" data-id="${esc(ex.id)}">${icon('plus', { size: 18 })}Add to current workout</button>` : `<button class="primary small" data-action="start-with" data-id="${esc(ex.id)}">Start workout with this</button>`}
         ${ex.custom ? `<button class="ghost small with-icon danger-text" data-action="delete-custom" data-id="${esc(ex.id)}">${icon('trash', { size: 18 })}Delete exercise</button>` : ''}
       </div>
       ${progressHTML(exId)}`);
@@ -1007,10 +1040,13 @@ export function initWorkouts(ctx) {
     lastKind = k;
   }
 
+  const REST_HINT = 'Tap a preset to start resting. Sets you check off in a workout start this timer automatically.';
+  const REST_HINT_RUNNING = 'Tap a preset to start over with that time.';
+
   function renderTimer() {
     const tabs = [['rest', 'Rest'], ['countdown', 'Countdown'], ['intervals', 'Intervals'], ['stopwatch', 'Stopwatch']];
     const setup = {
-      rest: `<p class="muted small center">Tap a preset to start resting. Sets you check off in a workout start this timer automatically.</p>
+      rest: `<p class="muted small center" id="tRestHint">${REST_HINT}</p>
         <div class="preset-grid">${[30, 45, 60, 90, 120, 180, 240, 300].map((s) => `<button class="preset" data-action="rest-preset" data-secs="${s}">${fmtClock(s * 1000)}</button>`).join('')}</div>`,
       countdown: `<div class="cd-inputs"><label><input type="text" inputmode="numeric" id="cdMin" value="5" aria-label="Minutes"><small>min</small></label><span aria-hidden="true">:</span><label><input type="text" inputmode="numeric" id="cdSec" value="00" aria-label="Seconds"><small>sec</small></label></div>
         <button class="primary wide" data-action="cd-start">Start countdown</button>`,
@@ -1036,9 +1072,9 @@ export function initWorkouts(ctx) {
       </div>
       <div class="t-controls" id="tControls">
         <div class="t-main">
-          <button class="t-adj" data-action="t-adjust" data-delta="-15" aria-label="15 seconds less" title="15 seconds less">${icon('minus15', { size: 30 })}</button>
+          <button class="t-adj" data-action="t-adjust" data-delta="-15" aria-label="15 seconds less" title="15 seconds less">${ADJ_LESS}</button>
           <button class="t-play" data-action="t-toggle" id="tToggle" aria-label="Pause" title="Pause">${icon('pause', { size: 34 })}</button>
-          <button class="t-adj" data-action="t-adjust" data-delta="15" aria-label="15 seconds more" title="15 seconds more">${icon('plus15', { size: 30 })}</button>
+          <button class="t-adj" data-action="t-adjust" data-delta="15" aria-label="15 seconds more" title="15 seconds more">${ADJ_MORE}</button>
         </div>
         <div class="t-minor">
           <button class="t-quiet with-icon" data-action="t-skip" id="tSkip">${icon('next', { size: 16 })}<span>Skip</span></button>
@@ -1106,6 +1142,10 @@ export function initWorkouts(ctx) {
         if (other) note.textContent = `A ${KIND_NAME[kindOf(real)]} is running. Starting this one replaces it.`;
       }
       const finished = !st.running && st.finishedAt && !ms;
+      // While a rest runs (or is paused) the presets restart it; the "start resting" hint would mislead.
+      const restHint = $('#tRestHint');
+      const hint = mine && st.kind && !finished ? REST_HINT_RUNNING : REST_HINT;
+      if (restHint && restHint.textContent !== hint) restHint.textContent = hint;
       $('#tTime').textContent = fmtClock(ms);
       $('#tLabel').textContent = !st.kind ? 'Ready' : finished ? (st.rest ? 'Rest over' : 'Done') : st.kind === 'intervals' ? st.phases[st.idx]?.label : st.rest ? 'Rest' : st.label;
       const p = st.phases[st.idx];
@@ -1165,9 +1205,9 @@ export function initWorkouts(ctx) {
         barHideTimer = setTimeout(updateBar, Math.max(100, 10100 - (Date.now() - st.finishedAt)));
       } else {
         bar.innerHTML = `<button class="tb-main" data-t="open" id="tbMain"><span class="tb-time" id="tbTime"></span><span class="tb-text"><span class="tb-name" id="tbName"></span><span class="tb-next" id="tbNext"></span></span></button>
-           ${adj ? `<button data-t="-15" class="tb-adj" aria-label="15 seconds less" title="15 seconds less">${icon('minus15', { size: 24 })}</button>` : ''}
+           ${adj ? `<button data-t="-15" class="tb-adj" aria-label="15 seconds less" title="15 seconds less">${ADJ_LESS}</button>` : ''}
            <button data-t="toggle" aria-label="${st.running ? 'Pause' : 'Resume'}" title="${st.running ? 'Pause' : 'Resume'}">${icon(st.running ? 'pause' : 'play', { size: 22 })}</button>
-           ${adj ? `<button data-t="+15" class="tb-adj" aria-label="15 seconds more" title="15 seconds more">${icon('plus15', { size: 24 })}</button>` : ''}
+           ${adj ? `<button data-t="+15" class="tb-adj" aria-label="15 seconds more" title="15 seconds more">${ADJ_MORE}</button>` : ''}
            <span class="tb-div" aria-hidden="true"></span>
            <button data-t="stop" class="tb-stop" aria-label="Stop timer" title="Stop timer">${icon('close', { size: 18 })}</button>`;
       }
@@ -1282,7 +1322,7 @@ export function initWorkouts(ctx) {
             save('workouts', w);
             const chip = content.querySelector(`[data-entry="${entry.id}"] .rest-chip`);
             if (chip) {
-              chip.querySelector('span').textContent = restText(r);
+              chip.querySelector('.rest-val').innerHTML = restText(r);
               chip.setAttribute('aria-label', `Rest timer after each set: ${r ? fmtClock(r * 1000) : 'off'}`);
               chip.focus({ preventScroll: true });
             }
@@ -1328,6 +1368,12 @@ export function initWorkouts(ctx) {
       }
       // history
       case 'open-workout': ws.detailId = id; return render();
+      case 'open-past': {
+        if (!ws.workouts.some((x) => x.id === id)) return;
+        setView('history');
+        ws.detailId = id;
+        return render();
+      }
       case 'back-history': return backToHistory();
       case 'go-workout': return show('workout');
       case 'delete-workout': {
@@ -1345,6 +1391,14 @@ export function initWorkouts(ctx) {
         ws.detailId = null;
         render();
         return toast('Workout deleted');
+      }
+      case 'detail-menu': {
+        // Delete sits behind ⋯ here, as it does on routine cards: never next to Repeat.
+        const dw = ws.workouts.find((x) => x.id === id);
+        if (!dw) return;
+        return popMenu(el, [
+          { label: 'Delete workout…', icon: 'trash', danger: true, onSelect: () => handleAction(null, 'delete-workout', id) },
+        ], { label: `Options for ${dw.name}` });
       }
       case 'repeat-workout': return startWorkout(null, ws.workouts.find((x) => x.id === id));
       case 'save-as-routine': {
@@ -1473,6 +1527,17 @@ export function initWorkouts(ctx) {
         return;
       }
       case 'add-to-workout': addToWorkout(id); closeModal(); toast('Added to workout'); setView('workout'); return render();
+      case 'goto-entry': {
+        modalReturn = null;
+        closeModal();
+        setView('workout');
+        render();
+        const entryEl = content.querySelector(`[data-entry="${CSS.escape(id)}"]`);
+        if (!entryEl) return;
+        const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        entryEl.scrollIntoView({ block: 'start', behavior: reduce ? 'auto' : 'smooth' });
+        return entryEl.querySelector('.entry-title')?.focus({ preventScroll: true });
+      }
       case 'start-with': {
         closeModal();
         await startWorkout(null);

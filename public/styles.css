@@ -83,7 +83,9 @@ svg.icon { flex: none; display: block; }
 .muted { color: var(--muted); }
 kbd { font: 12px ui-monospace, monospace; border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; }
 
-#app { display: grid; grid-template-columns: 240px 320px 1fr; height: 100vh; height: calc(100dvh - var(--strip-h)); position: relative; }
+/* One row that never grows past the viewport: each pane scrolls inside itself, since body doesn't scroll. */
+#app { display: grid; grid-template-columns: 240px 320px 1fr; grid-template-rows: minmax(0, 1fr); height: 100vh; height: calc(100dvh - var(--strip-h)); position: relative; }
+#app > * { min-height: 0; }
 
 /* Sidebar */
 #sidebar {
@@ -133,7 +135,7 @@ kbd { font: 12px ui-monospace, monospace; border: 1px solid var(--border); borde
 .sidebar-footer .theme-ico:empty { display: none; }
 
 /* Note list */
-#listPane { display: flex; flex-direction: column; border-right: 1px solid var(--border); background: var(--bg-soft); min-width: 0; position: relative; }
+#listPane { display: flex; flex-direction: column; border-right: 1px solid var(--border); background: var(--bg-soft); min-width: 0; min-height: 0; position: relative; }
 .list-head { display: flex; align-items: center; gap: 8px; padding: 16px 16px 8px; }
 .list-heading { flex: 1; min-width: 0; }
 .list-heading h2 { margin: 0; font-size: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -180,7 +182,7 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; }
 .save-status[data-state="warn"] { color: var(--warn-text); }
 .save-status[data-state="bad"] { color: var(--danger); font-weight: 600; }
 .save-status .ss-short { display: none; }
-@media (max-width: 800px) {
+@media (max-width: 719px) {
   .save-status .ss-long { display: none; }
   .save-status .ss-short { display: inline; }
 }
@@ -315,13 +317,13 @@ body:has(.modal:not([hidden])) .toast-region { top: calc(env(safe-area-inset-top
 .sheet-quiet { color: var(--muted); }
 
 .mobile-only { display: none; }
-@media (min-width: 801px) { .mobile-only { display: none !important; } }
+@media (min-width: 720px) { .mobile-only { display: none !important; } }
 
 @media (max-width: 1100px) {
   #app { grid-template-columns: 210px 280px 1fr; }
   .editor-scroll { padding: 20px 24px 80px; }
 }
-@media (max-width: 800px) {
+@media (max-width: 719px) {
   #app { display: block; }
   #sidebar, #listPane, #editorPane { position: absolute; inset: 0; display: none; }
   #app[data-pane="sidebar"] #sidebar { display: flex; }
@@ -345,7 +347,10 @@ body:has(.modal:not([hidden])) .toast-region { top: calc(env(safe-area-inset-top
   .title-input { font-size: 22px; }
   .list-head { padding: 8px 16px 6px 4px; gap: 4px; }
   .search-ico { left: 28px; }
-  /* New note: a thumb-reach button bottom right, above tabs, strip and timer bar. */
+}
+/* New note: a thumb-reach button bottom right of the list, above tabs, strip and timer bar.
+   Phones and tablets, where the sidebar's New note is behind ☰. */
+@media (max-width: 1023px) {
   .fab {
     display: grid; place-items: center; position: absolute; right: 16px; z-index: 35;
     bottom: calc(16px + var(--timer-stack) + env(safe-area-inset-bottom, 0px));
@@ -353,6 +358,31 @@ body:has(.modal:not([hidden])) .toast-region { top: calc(env(safe-area-inset-top
     box-shadow: var(--shadow-raise);
   }
   #noteList { padding-bottom: calc(88px + var(--overlay-clear)); }
+}
+/* Tablet, 720–1023px (iPad portrait): Notes shows the list and the note side by side, and the
+   sidebar slides over them from ☰ like the phone drawer. Workouts and Books keep their sidebar. */
+@media (min-width: 720px) and (max-width: 1023px) {
+  #app:not([data-mode="workouts"]):not([data-mode="books"]) { grid-template-columns: 320px 1fr; }
+  #app:not([data-mode="workouts"]):not([data-mode="books"]) #sidebar {
+    position: absolute; inset: 0 auto 0 0; width: 280px; z-index: 60; display: none; box-shadow: var(--shadow);
+  }
+  #app:not([data-mode="workouts"]):not([data-mode="books"])[data-pane="sidebar"] #sidebar { display: flex; }
+  #app:not([data-mode="workouts"]):not([data-mode="books"])[data-pane="sidebar"]::after {
+    content: ''; position: absolute; inset: 0; z-index: 55; background: rgba(0, 0, 0, .45);
+  }
+  #app:not([data-mode="workouts"]):not([data-mode="books"]) #menuBtn { display: inline-grid !important; }
+  #app:not([data-mode="workouts"]):not([data-mode="books"]) .list-head .mode-chev { display: inline-grid; }
+  .list-head { padding-left: 4px; gap: 4px; }
+  /* No sync chip in this list head: the open note's "Saved · synced" and the drawer show sync, and a
+     wrong password still gets its own line under the search. */
+  /* The note pane is ~470–720px here: Insert drops its word, and the row scrolls rather than overflow. */
+  .tb-menu-label { display: none; }
+  .toolbar { overflow-x: auto; scrollbar-width: none; padding: 6px 8px; }
+  .toolbar::-webkit-scrollbar { display: none; }
+  .toolbar .sep { margin: 6px 2px; }
+  .toolbar-wrap.fade-r .toolbar { mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); }
+  .toolbar-wrap.fade-l .toolbar { mask-image: linear-gradient(to right, transparent, #000 40px); }
+  .toolbar-wrap.fade-l.fade-r .toolbar { mask-image: linear-gradient(to right, transparent, #000 40px, #000 calc(100% - 40px), transparent); }
 }
 
 @media print {
@@ -363,6 +393,17 @@ body:has(.modal:not([hidden])) .toast-region { top: calc(env(safe-area-inset-top
 }
 
 /* ================= Modes ================= */
+/* App-bar title with a chevron: where the sidebar is a drawer (phone; Notes on a tablet) a tap on
+   the title opens the Notes / Workouts / Books switch. The chevron is the button; its hit area
+   stretches over the whole title. Elsewhere the title is plain text and the chevron is hidden. */
+.bar-title { position: relative; display: flex; flex-direction: column; justify-content: center; flex: 1; min-width: 0; }
+.title-line { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.title-line h2 { min-width: 0; }
+.mode-chev { display: none; flex: none; place-items: center; width: 24px; height: 24px; min-width: 0; min-height: 0; padding: 0; color: var(--muted); border-radius: 6px; }
+.mode-chev::after { content: ''; position: absolute; inset: -4px 0; border-radius: 8px; }
+.mode-chev:focus-visible { outline: none; }
+.mode-chev:focus-visible::after { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (hover: hover) { .bar-title:has(.mode-chev:hover) { color: var(--accent); } .mode-chev:hover { color: var(--accent); } }
 .mode-switch { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; background: var(--sidebar-hover); border-radius: 10px; padding: 3px; margin-bottom: 10px; }
 .mode-switch button { color: var(--sidebar-muted); font-size: 12px; padding: 7px 2px 6px; border-radius: 8px; display: flex; flex-direction: column; align-items: center; gap: 3px; line-height: 1.2; position: relative; }
 .mode-switch button.playing::after { content: ''; position: absolute; top: 5px; right: 8px; width: 7px; height: 7px; border-radius: 50%; background: #6fd39c; }
@@ -385,6 +426,17 @@ body:has(.modal:not([hidden])) .toast-region { top: calc(env(safe-area-inset-top
   color: var(--muted); padding: 4px 8px; border-radius: 14px; white-space: nowrap; flex: none;
 }
 .sync-chip:empty { visibility: hidden; }
+/* The notes list head is crowded (title, sort, chip): a wrong password gets its own line there. */
+.list-head .sync-chip .chip-more { display: none; }
+/* Narrow phones: the chip says "Wrong password"; the full line is in its label and in Settings. */
+@media (max-width: 430px) { .sync-chip .chip-more { display: none; } }
+.list-head .sync-chip.has-line span { display: none; }
+.sync-line { display: flex; align-items: center; gap: 10px; margin: 0 16px 10px; padding: 4px 4px 4px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg); }
+.sync-line[hidden] { display: none; }
+.sync-line .icon { color: var(--danger); flex: none; }
+.sync-line span { flex: 1; min-width: 0; }
+.sync-line button { flex: none; min-height: 44px; min-width: 44px; }
+@media (min-width: 1024px) { .sync-line { display: none !important; } }
 .sync-chip[data-status="synced"] { color: var(--accent); }
 .sync-chip[data-status="error"], .sync-chip[data-status="auth"] { color: var(--danger); }
 .sync-chip[data-status="syncing"] .icon { animation: spin 1.2s linear infinite; }
@@ -401,7 +453,8 @@ body:has(.modal:not([hidden])) .toast-region { top: calc(env(safe-area-inset-top
 .wk-page { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
 .wk-page p, .watch-card p, .empty-card p { text-wrap: pretty; }
 .visually-hidden { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-#wkTopTitle { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#wkTopTitle, #bkTopTitle { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wk-topbar .bar-title { flex-direction: row; align-items: center; justify-content: flex-start; gap: 2px; min-height: 44px; }
 .wk-h1 { font-size: 26px; margin: 0; }
 /* Section label: one style for every list section (history months, routine groups, exercise
    categories, Continue listening, settings groups), matching the sidebar's NOTEBOOKS / TAGS. */
@@ -450,6 +503,10 @@ button:disabled { opacity: .35; cursor: default; }
 .rt-more { position: absolute; top: 6px; right: 6px; color: var(--muted); border-radius: 8px; }
 .card-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: auto; padding-top: 6px; }
 .card-actions button { min-height: 40px; padding: 8px 14px; }
+/* Exercise sheet, exercise already in the open workout: a quiet note with a way to it. */
+.in-workout { display: inline-flex; align-items: center; gap: 6px; }
+.in-workout .icon { color: var(--accent); }
+.card-actions .link-btn { background: none; border: 0; padding: 0 4px; margin-left: -2px; min-height: 44px; color: var(--accent); font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 
 /* Active workout */
 .wk-head { display: flex; align-items: center; gap: 4px; position: sticky; top: -24px; background: var(--bg-soft); padding: 8px 0; z-index: 2; }
@@ -494,6 +551,8 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
 .check.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .check.on .icon { opacity: 1; stroke-width: 2.5; }
 .add-set { margin-top: 8px; width: 100%; justify-content: center; min-height: 40px; }
+/* Wide screens: the set table keeps a hand-sized width instead of stretching each box to ~260px. */
+@media (min-width: 720px) { .entry .sets, .entry .add-set { max-width: 520px; } }
 .wk-notes { width: 100%; min-height: 80px; border: 1px solid var(--border-strong); border-radius: 10px; padding: 10px 12px; background: var(--bg); resize: vertical; font: inherit; }
 
 /* Grouped list: rows on one surface, split by hairlines, like the note list. Used by history,
@@ -510,7 +569,14 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
 .hist-stats { display: flex; gap: 2px 6px; color: var(--muted); flex-wrap: wrap; justify-content: flex-end; font-variant-numeric: tabular-nums; }
 .hist-stats > span + span::before { content: '·'; margin-right: 6px; }
 .hist-go { color: var(--muted); }
+/* Workout start → Recent: the row opens it in History, Repeat starts it again. */
+.recent-wk { display: flex; align-items: center; background: var(--bg); }
+.recent-wk .hist-item { flex: 1; min-width: 0; }
+.recent-repeat { flex: none; min-height: 44px; margin-right: 10px; padding: 0 14px; font-size: 14px; font-weight: 500; }
 .back-link { align-self: flex-start; }
+/* Workout detail: Repeat and Save as routine; Delete is behind ⋯, as on routine cards. */
+.detail-actions { align-items: center; }
+.detail-actions .detail-more { width: 44px; height: 44px; min-width: 44px; border-radius: 10px; color: var(--muted); margin-left: auto; }
 .set-list { margin: 0; padding-left: 22px; font-variant-numeric: tabular-nums; }
 
 /* Routine editor */
@@ -633,6 +699,10 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
 .t-controls { display: flex; flex-direction: column; align-items: center; gap: 14px; }
 .t-main { display: flex; align-items: center; justify-content: center; gap: 28px; }
 .t-adj { width: 60px; height: 60px; border-radius: 50%; border: 1px solid var(--border-strong); background: var(--bg); display: grid; place-items: center; padding: 0; }
+/* ±15 s written out, "−15s" / "+15s", so they read as time and not as the player's skip buttons. */
+.adj-txt { font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -.01em; line-height: 1; white-space: nowrap; }
+.adj-txt small { font-size: .72em; font-weight: 600; margin-left: 1px; opacity: .8; }
+.timer-bar .adj-txt { font-size: 15px; }
 .t-play { width: 80px; height: 80px; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; padding: 0; box-shadow: var(--shadow-raise); }
 .t-minor { display: flex; gap: 32px; }
 .t-quiet { color: var(--muted); font-size: 14px; padding: 8px 12px; min-height: 40px; border-radius: 10px; }
@@ -705,14 +775,15 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
 .timer-bar.docked button { min-height: 44px; }
 
 .wk-tabs { display: none; }
-@media (max-width: 800px) {
+@media (max-width: 719px) {
   #app[data-pane="sidebar"] ~ .timer-bar { display: none !important; }
 }
 
-@media (max-width: 800px) {
+@media (max-width: 719px) {
   #app[data-mode="workouts"] { display: block; }
   #app[data-mode="workouts"][data-pane="list"] #workoutPane { display: flex; position: absolute; inset: 0; }
   #app[data-mode="workouts"][data-pane="sidebar"] #workoutPane { display: none; }
+  .mode-chev { display: inline-grid; }
   .wk-topbar { display: flex; align-items: center; gap: 8px; padding: calc(8px + env(safe-area-inset-top)) 12px 8px; border-bottom: 1px solid var(--border); background: var(--bg); font-weight: 600; }
   .wk-content { padding: 14px 16px calc(32px + var(--overlay-clear)); }
   .wk-h1 { font-size: 22px; }
@@ -734,9 +805,10 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
   .hist-go { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
   .set-row { grid-template-columns: 44px repeat(var(--cols), minmax(0, 1fr)) 52px; gap: 6px; padding: 3px 2px; }
   .sets.timed .set-row { grid-template-columns: 44px repeat(var(--cols), minmax(0, 1fr)) 44px 52px; }
-  .entry-head { flex-wrap: wrap; }
-  .rest-chip { order: 3; margin-left: 0; }
-  .entry-title { flex-basis: calc(100% - 56px); }
+  /* Rest chip in the exercise's header row, as just the timer icon and the time. */
+  .rest-chip { padding: 0 10px; gap: 4px; }
+  .rest-word { display: none; }
+  .rest-off { text-transform: capitalize; }
   /* The top bar already names the page. */
   .wk-page .dup-title, .desk-only { display: none !important; }
   .wk-page > .title-row:has(.dup-title) { justify-content: flex-end; }
@@ -782,20 +854,7 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
 .bk-row .bk-card { scroll-snap-align: start; }
 .bk-card { display: flex; flex-direction: column; gap: 0; padding: 0; text-align: left; border-radius: 10px; min-width: 0; }
 .bk-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-/* Title on the cover: shown on hover or focus, and always on monogram tiles, which have no art to read. */
-.bk-cover-cap {
-  position: absolute; inset: auto 0 0; z-index: 2; padding: 22px 10px 8px; display: flex; flex-direction: column; gap: 1px;
-  color: #fff; font-size: 12px; line-height: 1.25; text-shadow: 0 1px 2px rgba(0, 0, 0, .4);
-  background: linear-gradient(to top, rgba(0, 0, 0, .72), rgba(0, 0, 0, .35) 60%, transparent);
-  opacity: 0; transform: translateY(4px); transition: opacity .18s ease-out, transform .18s cubic-bezier(.16, 1, .3, 1);
-}
-.bk-cover-cap b { font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.bk-cover-cap span { opacity: .85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.bk-card:focus-visible .bk-cover-cap { opacity: 1; transform: none; }
-.bk-cover.no-art .bk-cover-cap { opacity: 1; transform: none; background: linear-gradient(to top, rgba(0, 0, 0, .45), transparent); }
-.bk-cover.no-art .bk-cover-cap span { display: none; }
-.bk-cover.no-art .bk-cover-fallback { padding-bottom: 14%; }
-@media (prefers-reduced-motion: reduce) { .bk-cover-cap, .bk-cover { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .bk-cover { transition: none; } }
 .bk-card.playing .bk-cover { outline: 2px solid var(--accent); outline-offset: 2px; }
 .bk-cover {
   --h: 150; position: relative; aspect-ratio: 1; width: 100%; border-radius: 8px; overflow: hidden;
@@ -853,6 +912,8 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
 .bk-controls .bk-play svg { width: 34px; height: 34px; }
 .bk-controls .bk-play[data-state="paused"] svg { margin-left: 3px; }
 .bk-controls .bk-play { width: 76px; height: 76px; font-size: 28px; background: var(--accent); color: var(--on-accent); box-shadow: var(--shadow-raise); }
+/* Offline and not downloaded: the play buttons look unavailable (a tap still checks again). */
+.bk-controls .bk-play[data-state="away"], .bk-mini-play[data-state="away"] { background: var(--bg-soft); color: var(--muted); box-shadow: inset 0 0 0 1px var(--border-strong); }
 .bk-extras { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; }
 .bk-extras button { border: 1px solid var(--border-strong); background: var(--bg); border-radius: 22px; padding: 0 16px; min-height: 44px; font-size: 14px; font-variant-numeric: tabular-nums; display: inline-flex; align-items: center; gap: 6px; }
 .bk-extras svg { width: 17px; height: 17px; }
@@ -938,7 +999,7 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
 .bk-opt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
 .bk-opt { border: 1px solid var(--border); background: var(--bg); border-radius: 12px; padding: 12px 6px; font-size: 15px; font-variant-numeric: tabular-nums; }
 
-@media (max-width: 800px) {
+@media (max-width: 719px) {
   #app[data-mode="books"] { display: block; }
   #app[data-mode="books"][data-pane="list"] #booksPane { display: flex; position: absolute; inset: 0; }
   #app[data-mode="books"][data-pane="sidebar"] #booksPane { display: none; }
@@ -952,6 +1013,39 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
   .bk-row { grid-auto-columns: 124px; }
   .bk-tools select { max-width: 42vw; }
   .bk-meta .bk-dl-done { min-height: 24px; }
+  /* The cover gives way so title, seek bar and transport always fit above the tabs, from an
+     iPhone SE to a Safari tab with its toolbars showing. dvh follows those toolbars. */
+  .bk-cover.big { width: min(340px, calc(72vw - var(--timer-dock)), calc(34vh - var(--timer-dock))); }
+  @supports (height: 1dvh) {
+    .bk-cover.big { width: min(340px, calc(72vw - var(--timer-dock)), calc(34dvh - var(--timer-dock))); }
+  }
+}
+/* Short phone screens: Download stays in the ⋯ menu (progress and "Downloaded" still show here). */
+@media (max-width: 719px) and (max-height: 720px) {
+  .bk-meta .bk-dl:has(> .bk-dl-btn) { display: none; }
+  .bk-player { gap: 10px; }
+  .bk-cover.big { width: min(340px, calc(72vw - var(--timer-dock)), calc(30vh - var(--timer-dock))); }
+  @supports (height: 1dvh) {
+    .bk-cover.big { width: min(340px, calc(72vw - var(--timer-dock)), calc(30dvh - var(--timer-dock))); }
+  }
+}
+/* An iPhone SE in a Safari tab, maybe with a rest timer docked: the controls still come first.
+   The cover shrinks to a thumbnail, the gaps tighten and Play gets a little smaller; the
+   Speed / Sleep / Chapters row may scroll. */
+@media (max-width: 719px) and (max-height: 600px) {
+  .bk-content[data-view="listen"] { padding-top: 8px; }
+  .bk-player { gap: 8px; }
+  .bk-cover.big { width: max(64px, calc(20vh - var(--timer-dock))); margin-top: 0; }
+  @supports (height: 1dvh) {
+    .bk-cover.big { width: max(64px, calc(20dvh - var(--timer-dock))); }
+  }
+  .bk-chapter { margin-top: 2px; }
+  .bk-controls .bk-play { width: 64px; height: 64px; }
+  .bk-controls .bk-play svg { width: 30px; height: 30px; }
+}
+/* Very short (a small phone in landscape-ish split view): the cover goes, the transport stays. */
+@media (max-width: 719px) and (max-height: 520px) {
+  .bk-cover.big { display: none; }
 }
 
 /* ================= Hover (mouse and trackpad only, so taps on iOS don't leave hover stuck) ================= */
@@ -989,11 +1083,10 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
   .rt-card:has(.rt-main:hover) { border-color: var(--accent); }
   .watch-line:not(:disabled):hover { border-color: var(--accent); }
   .bk-card:hover .bk-cover { box-shadow: 0 0 0 1px var(--accent); }
-  .bk-card:hover .bk-cover-cap { opacity: 1; transform: none; }
   .bk-controls button:not(.bk-play):hover { background: var(--hover); }
   .bk-chapter:hover { background: color-mix(in srgb, var(--accent) 14%, var(--chip-bg)); }
   .bk-extras button:hover, .bk-opt:not(.on):hover { border-color: var(--accent); }
-  .bk-controls .bk-play:hover { background: var(--accent-hover); }
+  .bk-controls .bk-play:not([data-state="away"]):hover { background: var(--accent-hover); }
   .bk-list-item:not(.on):hover { background: var(--hover); }
   .bk-mini-btn:not(.bk-mini-play):hover { background: var(--hover); }
   .bk-dl-btn:hover, .bk-dl-act:hover { background: var(--hover); }

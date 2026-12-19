@@ -11,6 +11,7 @@ import { readBlobMeta, AUDIO_EXT, IMAGE_EXT, natural, guessFromName } from './au
 import { icon } from './icons.js';
 import { confirmSheet, popMenu, chipFade } from './ui.js';
 import { createDownloads } from './downloads.js';
+import { fmtDuration } from './records.js';
 
 const $ = (s) => document.querySelector(s);
 const VIEWS = ['books', 'listen'];
@@ -36,13 +37,9 @@ export function fmtTime(s, forceHours = false) {
   const sec = String(s % 60).padStart(2, '0');
   return h || forceHours ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
 }
-function fmtLeft(s) {
-  if (!Number.isFinite(s)) return '';
-  const m = Math.round(s / 60);
-  if (m < 1) return '< 1 min left';
-  return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m left` : `${m} min left`;
-}
-const fmtDur = (s) => { const m = Math.round(s / 60); if (m < 1) return '< 1 min'; return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m} min`; };
+// Lengths of time read the same as in Workouts: "<1 min", "54 min", "1 h 6 min".
+const fmtDur = (s) => fmtDuration(s);
+const fmtLeft = (s) => (Number.isFinite(s) ? `${fmtDuration(s)} left` : '');
 const fmtSpeed = (r) => `${Number(r.toFixed(2))}×`;
 const fmtSize = (n) => (n < 1048576 ? `${Math.round(n / 1024)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(0)} MB` : `${(n / 1073741824).toFixed(1)} GB`);
 // Drawn icons from the shared set, so the controls look the same everywhere (iOS draws ▶ ⏮ ⏭ as colour emoji).
@@ -56,6 +53,7 @@ const ICON = {
   moon: icon('sleep'),
   list: icon('list'),
   more: icon('more'),
+  away: icon('cloud-off'),
 };
 const STOP_WORDS = new Set(['the', 'a', 'an', 'of', 'and']);
 function monogram(title) {
@@ -153,11 +151,11 @@ export function initBooks(ctx) {
   function coverHTML(b, cls = '') {
     const url = coverUrl(b);
     const h = hue(b.title + b.author);
-    const caption = cls ? '' : `<div class="bk-cover-cap" aria-hidden="true"><b>${esc(b.title)}</b>${b.author ? `<span>${esc(b.author)}</span>` : ''}</div>`;
+    // No title caption on the cover: every cover (card, player, mini player) has the title
+    // printed right next to it, so a caption would only say it twice.
     return `<div class="bk-cover ${cls}${url ? '' : ' no-art'}" style="--h:${h}">
       ${url ? `<img src="${esc(url)}" alt="" loading="lazy" onerror="this.parentElement.classList.add('no-art'); this.remove()">` : ''}
       <div class="bk-cover-fallback" aria-hidden="true">${esc(monogram(b.title))}</div>
-      ${caption}
     </div>`;
   }
 
@@ -976,6 +974,9 @@ export function initBooks(ctx) {
     });
   }
 
+  // "Continue listening" only earns its row in a bigger library. In a small one every book is
+  // already on screen in the grid, with its progress, so the row would show it twice.
+  const CONTINUE_MIN = 6;
   const continuing = () => allBooks().filter((b) => isStarted(b.id)).sort((a, b) => (prog(b.id).lastPlayedAt || 0) - (prog(a.id).lastPlayedAt || 0)).slice(0, 8);
 
   function libraryHTML() {
@@ -998,7 +999,7 @@ export function initBooks(ctx) {
       ${piNote}
       <div id="bkDlBanner" class="bk-dl-banner" data-key="" hidden></div>
       ${!books.length ? (bs.piState === 'offline' ? offlineEmptyHTML() : emptyHTML()) : `
-        ${cont.length && bs.filter === 'all' ? `<div id="bkContinue"${bs.q ? ' hidden' : ''}><h2 class="wk-h2">Continue listening</h2><div class="bk-row">${cont.map(cardHTML).join('')}</div></div>` : ''}
+        ${cont.length && bs.filter === 'all' && books.length > CONTINUE_MIN ? `<div id="bkContinue"${bs.q ? ' hidden' : ''}><h2 class="wk-h2">Continue listening</h2><div class="bk-row">${cont.map(cardHTML).join('')}</div></div>` : ''}
         <div class="bk-tools">
           <input id="bkSearch" class="text-input" type="search" placeholder="Search title or author" aria-label="Search title or author" value="${esc(bs.q)}" autocomplete="off">
           <select id="bkSort" class="text-input" aria-label="Sort books">
@@ -1117,12 +1118,15 @@ export function initBooks(ctx) {
   /** Swap a play/pause button's icon and label to match the player. */
   function setPlayButton(btn) {
     if (!btn) return;
-    const state = audio.paused ? 'paused' : 'playing';
+    // Not downloaded and the home server is out of reach: nothing can play, so the button says so.
+    // It still answers a tap: that checks the server again and explains in a toast.
+    const away = !!cur && audio.paused && needsServer(cur.book) && !dl.hasTrack(cur.book.id, cur.track);
+    const state = away ? 'away' : audio.paused ? 'paused' : 'playing';
     if (btn.dataset.state === state) return;
     btn.dataset.state = state;
-    btn.innerHTML = audio.paused ? ICON.play : ICON.pause;
-    btn.setAttribute('aria-label', audio.paused ? 'Play' : 'Pause');
-    btn.title = audio.paused ? 'Play' : 'Pause';
+    btn.innerHTML = away ? ICON.away : audio.paused ? ICON.play : ICON.pause;
+    btn.setAttribute('aria-label', away ? 'Can’t play: needs home server. Check again' : audio.paused ? 'Play' : 'Pause');
+    btn.title = away ? 'Needs home server' : audio.paused ? 'Play' : 'Pause';
   }
 
   function renderDynamic() {
@@ -1247,7 +1251,7 @@ export function initBooks(ctx) {
     const where = b.source !== 'pi' ? 'Stored on this device'
       : b.offline || !onServer(b.id) ? (st.state === 'done' ? 'Downloaded · not on your home server right now' : 'Not on your home server right now')
       : `On your home server${st.state === 'done' ? ' · Downloaded' : ''}`;
-    const note = `${where} · ${b.tracks.length} file${b.tracks.length === 1 ? '' : 's'} · ${fmtSize(b.size || 0)}${s.total ? ` · ${fmtTime(s.total, true)}` : ''}`;
+    const note = `${where} · ${b.tracks.length} file${b.tracks.length === 1 ? '' : 's'} · ${fmtSize(b.size || 0)}${s.total ? ` · ${fmtDur(s.total)}` : ''}`;
     const dlItems = b.source !== 'pi' ? []
       : st.state === 'none' ? (onServer(b.id) && !needsServer(b) ? [{ label: 'Download to this device', icon: 'download', onSelect: () => startDownload(b) }] : [])
       : st.state === 'done' ? [{ label: `Remove download (${fmtSize(st.bytes)})`, icon: 'trash', danger: true, onSelect: () => removeDownload(b) }]

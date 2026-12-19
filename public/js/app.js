@@ -457,6 +457,26 @@ function setPane(p) {
   app.dataset.pane = p;
 }
 
+// Layouts (match styles.css): a phone shows one pane at a time; from 720px Notes shows the list and
+// the note side by side, with the sidebar as a drawer up to 1023px; Workouts and Books keep their
+// sidebar from 720px.
+const PHONE = '(max-width: 719px)';
+const isPhone = () => matchMedia(PHONE).matches;
+/** The sidebar (and its Notes / Workouts / Books switch) is a drawer behind ☰ right now. */
+const sidebarIsDrawer = () => isPhone() || (app.dataset.mode === 'notes' && matchMedia('(max-width: 1023px)').matches);
+
+/** App bars without the sidebar: the title opens the Notes / Workouts / Books switch, one tap from anywhere. */
+function openModeMenu(btn) {
+  const mode = app.dataset.mode;
+  const pick = (m) => () => document.querySelector(`.mode-switch [data-mode="${m}"]`)?.click();
+  popMenu(btn, [
+    { label: 'Notes', icon: 'notes', checked: mode === 'notes', onSelect: pick('notes') },
+    { label: 'Workouts', icon: 'workouts', checked: mode === 'workouts', onSelect: pick('workouts') },
+    { label: 'Books', icon: 'books', checked: mode === 'books', onSelect: pick('books') },
+  ], { label: 'Switch to', align: 'start' });
+}
+
+
 /* ---------------- Notes ---------------- */
 
 function openNote(id) {
@@ -848,7 +868,7 @@ function toolbarMenu(kind) {
     ];
   }
   // On a phone the toolbar row drops the numbered list and link buttons to fit; they live here.
-  const phone = matchMedia('(max-width: 800px)').matches;
+  const phone = isPhone();
   return [
     ...(phone ? [
       { label: 'Numbered list', icon: 'list-numbered', onSelect: () => runTool({ cmd: 'insertOrderedList' }) },
@@ -1084,6 +1104,13 @@ function bindEvents() {
   $('#newNoteBtn2').addEventListener('click', () => newNote());
   $('#addNotebookBtn').addEventListener('click', addNotebook);
   $('#menuBtn').addEventListener('click', () => setPane('sidebar'));
+  // The chevron next to each app-bar title stretches over the title, so a tap on the title opens it.
+  document.querySelectorAll('.mode-chev').forEach((b) => b.addEventListener('click', () => openModeMenu(b)));
+  // Tablet Notes: a tap on the dimmed page beside the drawer closes it.
+  app.addEventListener('click', (e) => { if (e.target === app && app.dataset.pane === 'sidebar') setPane('list'); });
+  // Rotating or resizing out of a drawer layout (e.g. iPad portrait → landscape desktop) closes the
+  // drawer, so coming back shows the content instead of a drawer and backdrop left open.
+  addEventListener('resize', () => { if (app.dataset.pane === 'sidebar' && !sidebarIsDrawer()) setPane('list'); });
   $('#backBtn').addEventListener('click', () => { flushSave(); setPane('list'); });
   $('#emptyTrashBtn').addEventListener('click', emptyTrash);
 
@@ -1336,6 +1363,13 @@ function bindEvents() {
   document.addEventListener('keydown', (e) => {
     const typing = e.target.closest?.('input, textarea, select, [contenteditable="true"]');
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); flushSave(); }
+    else if (e.key === 'Escape' && app.dataset.pane === 'sidebar' && !e.defaultPrevented && sidebarIsDrawer()) {
+      // Esc closes the drawer (phone, and Notes on a tablet), in every mode, and hands focus back to its ☰ button.
+      e.preventDefault();
+      setPane('list');
+      const menu = { workouts: '#wkMenuBtn', books: '#bkMenuBtn' }[app.dataset.mode] || '#menuBtn';
+      $(menu)?.focus();
+    }
     else if (app.dataset.mode !== 'notes') return;
     else if (e.altKey && e.key.toLowerCase() === 'n') { e.preventDefault(); newNote(); }
     else if (e.key === '/' && !typing) { e.preventDefault(); setPane('list'); $('#search').focus(); }
@@ -1349,7 +1383,11 @@ function bindEvents() {
 
   // Notes / Workouts switcher
   document.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => {
-    if (b.dataset.mode === 'notes') { setMode('notes'); history.replaceState(null, '', '#notes'); }
+    if (b.dataset.mode === 'notes') {
+      setMode('notes');
+      if (app.dataset.pane === 'sidebar') setPane('list'); // already in Notes: just close the drawer
+      history.replaceState(null, '', '#notes');
+    }
     else if (b.dataset.mode === 'books') books.show(books.isPlaying() ? 'listen' : 'books');
     else workouts.show(store.get('bn.wview', 'workout'));
   }));
@@ -1360,8 +1398,10 @@ function bindEvents() {
 
   // Settings
   $('#settingsBtn').addEventListener('click', openSettings);
-  $('#syncStatus').addEventListener('click', openSettings);
-  document.querySelectorAll('.sync-chip').forEach((b) => b.addEventListener('click', openSettings));
+  // The sync chips open Settings at Sync, where the password and "Sync now" are.
+  $('#syncStatus').addEventListener('click', () => openSettings('sync'));
+  document.querySelectorAll('.sync-chip').forEach((b) => b.addEventListener('click', () => openSettings('sync')));
+  $('#syncLine').addEventListener('click', (e) => { if (e.target.closest('button')) openSettings('sync'); });
   $('#settingsForm').addEventListener('change', saveSetting);
   $('#settingsForm').addEventListener('submit', (e) => { e.preventDefault(); saveSetting({ target: e.target.token }); $('#settingsDialog').close(); });
   $('#settingsClose').addEventListener('click', () => $('#settingsDialog').close());
@@ -1431,6 +1471,13 @@ function refreshOpenNote(fresh) {
 
 /* ---------------- Modes & routing ---------------- */
 
+let backupTipDue = false;
+function showBackupTip() {
+  if (!backupTipDue || app.dataset.mode !== 'notes') return;
+  backupTipDue = false;
+  toast('Tip: use Backup in the sidebar now and then to save a copy of your notes.', 5000);
+}
+
 function setMode(mode) {
   if (app.dataset.mode === mode) return;
   if (mode !== 'notes') flushSave();
@@ -1438,15 +1485,16 @@ function setMode(mode) {
   if (app.dataset.mode) closeToast();
   app.dataset.mode = mode;
   store.set('bn.mode', mode);
-  document.querySelectorAll('[data-mode]').forEach((b) => {
+  document.querySelectorAll('.mode-switch [data-mode]').forEach((b) => {
     b.classList.toggle('on', b.dataset.mode === mode);
     if (b.dataset.mode === mode) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   });
-  if (mode === 'notes') setPane(state.currentId && matchMedia('(max-width: 800px)').matches ? 'editor' : 'list');
+  if (mode === 'notes') setPane(state.currentId && isPhone() ? 'editor' : 'list');
   else setPane('list');
   workouts?.updateBar();
   books?.render();
+  if (mode === 'notes') setTimeout(showBackupTip, 600);
 }
 
 function routeFromHash() {
@@ -1492,6 +1540,8 @@ async function openSettings(section) {
   renderDownloadUsage();
   $('#tokenRow').hidden = !h;
   $('#syncNowBtn').hidden = !h;
+  // Came here because the password is missing or wrong: put the cursor where the fix goes.
+  if (section === 'sync' && h && syncSt.status === 'auth' && dlg.open) f.token.focus({ preventScroll: true });
   // The Sync section above may have grown or shrunk: keep the requested section in view.
   if (target && target.offsetTop !== before) reveal(false);
 }
@@ -1539,20 +1589,31 @@ const SYNC = {
   unreachable: { icon: 'cloud-off', short: 'Offline', long: 'Not connected · saved on device', hint: 'Your home server isn’t reachable from here. Changes are saved on this device and sync when you’re back in reach.' },
   error: { icon: 'alert', short: 'Sync error', long: 'Sync error · saved on device', hint: 'Your home server answered with an error. Changes are saved on this device and will sync once it’s fixed.' },
   auth: { icon: 'key', short: 'Password', long: 'Needs server password', hint: 'Your home server needs a password. Open Settings to enter it.' },
+  // Same server answer as "auth", but a password is saved here: it's the wrong one.
+  badtoken: { icon: 'key', short: 'Wrong password', more: ' · not syncing', long: 'Wrong password · not syncing', hint: 'Your home server didn’t accept the password saved on this device, so nothing syncs. Changes stay on this device until you fix it in Settings.' },
 };
 
 function renderStatus() {
   const st = syncSt.status;
-  const s = SYNC[st] || SYNC.local;
+  const s = (st === 'auth' && getToken() ? SYNC.badtoken : SYNC[st]) || SYNC.local;
   const hint = syncSt.message && st !== 'synced' && st !== 'local' ? `${s.hint} (${syncSt.message})` : s.hint;
   const side = $('#syncStatus');
   side.dataset.status = st;
   side.title = `${hint} Click for sync settings.`;
   side.querySelector('.sync-ico').innerHTML = icon(s.icon, { size: 16 });
   if ($('#syncLabel').textContent !== s.long) $('#syncLabel').textContent = s.long;
+  // Phone notes list: a wrong password is spelled out under the search, with the way to fix it.
+  const line = $('#syncLine');
+  const bad = s === SYNC.badtoken;
+  if (line.hidden === bad) {
+    line.hidden = !bad;
+    line.innerHTML = bad ? `${icon('key', { size: 18 })}<span>Wrong password · not syncing. Changes stay on this device.</span><button type="button" class="ghost small">Fix</button>` : '';
+  }
   document.querySelectorAll('.sync-chip').forEach((c) => {
+    c.classList.toggle('has-line', bad);
     c.dataset.status = st;
-    c.innerHTML = `${icon(s.icon, { size: 16 })}<span>${s.short}</span>`;
+    // "more" is dropped where the bar is crowded (the notes list head, next to sorting).
+    c.innerHTML = `${icon(s.icon, { size: 16 })}<span>${s.short}${s.more ? `<span class="chip-more">${s.more}</span>` : ''}</span>`;
     c.setAttribute('aria-label', `${s.long}. Sync settings`);
     c.title = hint;
   });
@@ -1585,7 +1646,8 @@ function renderSyncStatus(st) {
 
 /* ---------------- Init ---------------- */
 
-const WELCOME = `<p>BetterNotes is a free, private notes and workout app. It runs in your browser and can sync through your own home server (a Raspberry Pi). Nothing goes to anyone else’s cloud.</p>
+const WELCOME = `<p>BetterNotes is a free, private app for your notes, your workouts and your audiobooks. It runs in your browser and can sync through your own home server (a Raspberry Pi). Nothing goes to anyone else’s cloud.</p>
+<p>Switch between <b>Notes</b>, <b>Workouts</b> and <b>Books</b> at the top of the sidebar (on a phone, open it with the menu button). Workouts logs your sets with a rest timer; Books plays audiobooks from your home server or from files you add, and remembers where you stopped.</p>
 <h2>Things to try</h2>
 <ul class="checklist">
 <li data-checked="true">Open BetterNotes</li>
@@ -1632,7 +1694,8 @@ async function init() {
     uid,
     settings,
     isVisible: () => app.dataset.mode === 'workouts',
-    openWorkouts: (view) => { setMode('workouts'); if (view) workouts.show(view); },
+    // setMode returns early when Workouts is already showing, so close the phone drawer here.
+    openWorkouts: (view) => { setMode('workouts'); setPane('list'); if (view) workouts.show(view); },
   });
   await workouts.reload();
 
@@ -1659,7 +1722,7 @@ async function init() {
   onSyncStatus(renderSyncStatus);
   initSync({ onRemoteChange: reloadFromDB });
   const last = store.get('bn.last');
-  if (window.matchMedia('(min-width: 801px)').matches) {
+  if (!isPhone()) {
     const target = state.notes.find((n) => n.id === last && !n.trashed) || visibleNotes()[0];
     if (target) openNote(target.id);
   }
@@ -1669,7 +1732,8 @@ async function init() {
 
   const lastBackup = Number(store.get('bn.lastBackup', '0'));
   if (state.notes.length > 5 && Date.now() - lastBackup > 14 * 864e5) {
-    setTimeout(() => toast('Tip: use Backup in the sidebar now and then to save a copy of your notes.', 5000), 1500);
+    // A notes tip: it waits for Notes instead of covering a workout or the player.
+    setTimeout(() => { backupTipDue = true; showBackupTip(); }, 1500);
   }
 }
 
