@@ -308,11 +308,29 @@ export function initWorkouts(ctx) {
       if (!choice || active() !== w) return;
       countThem = choice === 'count';
     }
-    const counts = (s) => s.done || (countThem && unchecked.includes(s));
+    // Same fill and same rule as ticking each set: blanks take the suggestion shown in them, and a
+    // set still missing reps (or time) after that is left out, as ticking it would refuse. Work out
+    // every fill first, so each set gets the hint that was on screen; apply them only on save.
+    const fills = [];
+    const dropped = new Map(); // missing field -> count
+    if (countThem) {
+      for (const e of w.entries) {
+        for (const s of e.sets) {
+          if (!unchecked.includes(s)) continue;
+          const filled = suggestedFill(e, s, w);
+          const need = missingRequired(e, s, filled);
+          if (need) dropped.set(need, (dropped.get(need) || 0) + 1);
+          else fills.push([s, filled]);
+        }
+      }
+    }
+    const counted = new Set(fills.map(([s]) => s));
+    const counts = (s) => s.done || counted.has(s);
+    const missingText = () => 'no ' + [...dropped.keys()].map((k) => (k === 'mins' ? 'minutes' : k === 'secs' ? 'seconds' : 'reps')).join(', ').replace(/, ([^,]*)$/, ' or $1');
     if (!w.entries.some((e) => e.sets.some(counts))) {
       const ok = await confirmSheet({
         title: 'Nothing to save yet',
-        body: 'No sets are checked off. Discard this workout?',
+        body: dropped.size ? `No sets are checked off, and the rest have ${missingText()}. Discard this workout?` : 'No sets are checked off. Discard this workout?',
         confirmLabel: 'Discard workout',
         cancelLabel: 'Keep going',
         danger: true,
@@ -322,14 +340,9 @@ export function initWorkouts(ctx) {
     if (active() !== w) return; // changed by another device while the sheet was open
     // Exactly as it was, for Reopen on the toast.
     const before = JSON.parse(JSON.stringify(w));
-    if (countThem) {
-      // Same fill as ticking each set: blanks take the suggestion shown in them. Work out every
-      // fill first, so each set gets the hint that was on screen, then apply.
-      const fills = w.entries.flatMap((e) => e.sets.filter((s) => unchecked.includes(s)).map((s) => [s, suggestedFill(e, s, w)]));
-      for (const [s, filled] of fills) {
-        Object.assign(s, filled);
-        s.done = true;
-      }
+    for (const [s, filled] of fills) {
+      Object.assign(s, filled);
+      s.done = true;
     }
     w.entries.forEach((e) => (e.sets = e.sets.filter((s) => s.done)));
     w.entries = w.entries.filter((e) => e.sets.length);
@@ -347,7 +360,9 @@ export function initWorkouts(ctx) {
     ws.detailId = w.id;
     render();
     content.scrollTop = 0;
-    toast(`Workout saved: ${plural(doneSets(w), 'set')} in ${fmtDur(w.endedAt - w.startedAt)}${prCount ? `. ${plural(prCount, 'new record')}` : ''}`, { action: 'Reopen', duration: 8000, onAction: () => reopenWorkout(before) });
+    const nDropped = [...dropped.values()].reduce((a, b) => a + b, 0);
+    const droppedNote = nDropped ? `. ${plural(nDropped, 'set')} left out: ${missingText()}` : '';
+    toast(`Workout saved: ${plural(doneSets(w), 'set')} in ${fmtDur(w.endedAt - w.startedAt)}${prCount ? `. ${plural(prCount, 'new record')}` : ''}${droppedNote}`, { action: 'Reopen', duration: 8000, onAction: () => reopenWorkout(before) });
   }
 
   /** Undo Finish: put the workout back as the active one, with every set (ticked or not) it had. */
@@ -431,6 +446,16 @@ export function initWorkouts(ctx) {
   }
 
   /**
+   * The one rule for whether a set can count as done: reps (or seconds, or minutes) must be typed
+   * or suggested. Returns the missing field ('reps' | 'secs' | 'mins'), or null if the set is fine.
+   */
+  function missingRequired(entry, set, filled) {
+    const ex = exById(entry.exerciseId);
+    const need = ex.type === 'cardio' ? 'mins' : ex.type === 'timed' ? 'secs' : 'reps';
+    return (num(set[need]) ?? num(filled[need])) == null ? need : null;
+  }
+
+  /**
    * Check a set off (or back on). Empty fields take their suggestion: the weight and reps shown
    * as hints are exactly what gets logged. Reps (or time) are required. A weighted exercise with
    * no weight typed and none suggested (the first time you do it) is still logged, because some
@@ -442,8 +467,8 @@ export function initWorkouts(ctx) {
     if (!set.done) {
       const i = entry.sets.indexOf(set);
       const filled = suggestedFill(entry, set, w);
-      const need = ex.type === 'cardio' ? 'mins' : ex.type === 'timed' ? 'secs' : 'reps';
-      if ((num(set[need]) ?? num(filled[need])) == null) {
+      const need = missingRequired(entry, set, filled);
+      if (need) {
         toast(`Enter ${need === 'mins' ? 'minutes' : need === 'secs' ? 'seconds' : 'reps'} for set ${i + 1} first.`);
         return false;
       }
