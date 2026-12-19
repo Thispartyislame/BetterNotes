@@ -1709,8 +1709,9 @@ export function initWorkouts(ctx) {
     try { localStorage.setItem('bn.wview', view); } catch { /* ignore */ }
     if (location.hash !== `#${view}`) history.replaceState(null, '', `#${view}`);
     ctx.openWorkouts(null);
-    render();
-    content.scrollTop = 0;
+    // Coming from another section, Workouts shows a moment later (js/app.js setMode): render, measure
+    // and scroll to the top once it does.
+    ctx.afterMode(() => { render(); content.scrollTop = 0; });
   }
 
   return { reload, show, render, updateBar, views: VIEWS, hasActive: () => !!active(), exportData: () => ({ workouts: ws.workouts, routines: ws.routines, exercises: ws.custom }) };

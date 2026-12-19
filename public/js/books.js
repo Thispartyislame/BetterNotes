@@ -1390,8 +1390,8 @@ export function initBooks(ctx) {
     bs.view = view;
     if (location.hash !== `#${view}`) history.replaceState(null, '', `#${view}`);
     ctx.openBooks();
-    render();
-    content.scrollTop = 0;
+    // Coming from another section, Books shows a moment later (js/app.js setMode).
+    ctx.afterMode(() => { render(); content.scrollTop = 0; });
   }
 
   // Refresh the home-server library whenever the app comes back to the foreground.

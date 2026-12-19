@@ -346,5 +346,6 @@ export function initChrome() {
   document.querySelectorAll('[data-bottom-chrome], #timerBar').forEach((el) => mo.observe(el, { attributes: true, attributeFilter: ['hidden', 'class'] }));
   addEventListener('resize', schedule);
   measure();
-  return { update: schedule };
+  // now(): place and measure at once, e.g. inside a mode switch before its "after" snapshot.
+  return { update: schedule, now: measure };
 }

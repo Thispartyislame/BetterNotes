@@ -454,6 +454,8 @@ function renderMeta(n) {
 }
 
 function setPane(p) {
+  // A mode switch is waiting for its "before" snapshot: the pane changes with the new mode.
+  if (modeSwitch) { modeSwitch.pane = p; return; }
   app.dataset.pane = p;
 }
 
@@ -1384,8 +1386,9 @@ function bindEvents() {
   // Notes / Workouts switcher
   document.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => {
     if (b.dataset.mode === 'notes') {
+      const already = modeNow() === 'notes';
       setMode('notes');
-      if (app.dataset.pane === 'sidebar') setPane('list'); // already in Notes: just close the drawer
+      if (already && app.dataset.pane === 'sidebar') setPane('list'); // already in Notes: just close the drawer
       history.replaceState(null, '', '#notes');
     }
     else if (b.dataset.mode === 'books') books.show(books.isPlaying() ? 'listen' : 'books');
@@ -1478,13 +1481,88 @@ function showBackupTip() {
   toast('Tip: use Backup in the sidebar now and then to save a copy of your notes.', 5000);
 }
 
+/*
+ * Switching Notes / Workouts / Books slides sideways within the app (View Transitions API):
+ * Notes → Workouts → Books slides the new section in from the right, going back reverses it.
+ * The sidebar column, sync chip, timer bar and now-playing strip are named in styles.css so they
+ * hold still while the section slides. Without the API, at startup, in the background or with a
+ * transition already waiting, the switch is instant.
+ */
+const MODE_ORDER = ['notes', 'workouts', 'books'];
+/** { to, pane, apply, vt } while a switch waits for its "before" snapshot (a frame at most). */
+let modeSwitch = null;
+let modeAnim = null;
+let chrome = null;
+/** The mode the app is showing, or about to show once a pending switch lands. */
+const modeNow = () => modeSwitch?.to ?? app.dataset.mode;
+/**
+ * Run fn once the mode that is switching in is showing (now when no switch is waiting). Anything that
+ * scrolls, measures or focuses inside a section must wait: until then the section is display:none.
+ */
+const afterMode = (fn) => (modeSwitch ? modeSwitch.after.push(fn) : fn());
+/** Held pieces: they hold still only where they sit in the same place in both sections. */
+const HELD = ['.sync-chip', '#timerBar'];
+const shownEl = (sel) => [...document.querySelectorAll(sel)].find((el) => el.getClientRects().length);
+const unloose = () => document.querySelectorAll('.vt-loose').forEach((el) => el.classList.remove('vt-loose'));
+
 function setMode(mode) {
-  if (app.dataset.mode === mode) return;
+  if (modeNow() === mode) return;
   if (mode !== 'notes') flushSave();
   // A toast belongs to the mode it came from ("Workout saved", "Moved to trash").
   if (app.dataset.mode) closeToast();
-  app.dataset.mode = mode;
   store.set('bn.mode', mode);
+  // A second switch before the first has landed: land it now, then slide on from there.
+  if (modeSwitch) modeSwitch.apply();
+  modeAnim?.skipTransition();
+  const from = app.dataset.mode;
+  const animate = !!from && typeof document.startViewTransition === 'function' && document.visibilityState === 'visible';
+  if (!animate) return applyMode(mode);
+
+  const root = document.documentElement;
+  unloose();
+  const held = HELD.map((sel) => shownEl(sel)?.getBoundingClientRect());
+  const sw = { to: mode, pane: null, done: false, after: [] };
+  sw.apply = () => {
+    if (sw.done) return;
+    sw.done = true;
+    if (modeSwitch === sw) modeSwitch = null;
+    applyMode(mode);
+    if (sw.pane) { setPane(sw.pane); chrome?.now(); }
+    for (const fn of sw.after) {
+      try { fn(); } catch (e) { queueMicrotask(() => { throw e; }); }
+    }
+    // A held piece that sits somewhere else in the new section (the phone's sync chip, the timer
+    // pill that docks as a full-width bar in Books) would morph across the screen: it travels with
+    // its section instead (the old picture slides out alone, the new one is part of the section).
+    HELD.forEach((sel, i) => {
+      const a = held[i];
+      const el = a && shownEl(sel);
+      const b = el?.getBoundingClientRect();
+      if (b && Math.max(Math.abs(a.left - b.left), Math.abs(a.top - b.top), Math.abs(a.width - b.width), Math.abs(a.height - b.height)) > 1) el.classList.add('vt-loose');
+    });
+  };
+  modeSwitch = sw;
+  root.classList.add('vt-mode');
+  root.classList.toggle('vt-back', MODE_ORDER.indexOf(mode) < MODE_ORDER.indexOf(from));
+  let vt;
+  try {
+    vt = document.startViewTransition(sw.apply);
+  } catch {
+    root.classList.remove('vt-mode', 'vt-back');
+    return sw.apply();
+  }
+  modeAnim = vt;
+  vt.finished.catch(() => {}).finally(() => {
+    if (modeAnim !== vt) return; // a newer switch owns the classes now
+    modeAnim = null;
+    root.classList.remove('vt-mode', 'vt-back');
+    unloose();
+  });
+  vt.ready.catch(() => {}); // skipped (another switch, hidden tab): the update still lands
+}
+
+function applyMode(mode) {
+  app.dataset.mode = mode;
   document.querySelectorAll('.mode-switch [data-mode]').forEach((b) => {
     b.classList.toggle('on', b.dataset.mode === mode);
     if (b.dataset.mode === mode) b.setAttribute('aria-current', 'page');
@@ -1494,6 +1572,8 @@ function setMode(mode) {
   else setPane('list');
   workouts?.updateBar();
   books?.render();
+  // The strip and timer bar move between panes with the mode: place them before the "after" snapshot.
+  chrome?.now();
   if (mode === 'notes') setTimeout(showBackupTip, 600);
 }
 
@@ -1696,6 +1776,7 @@ async function init() {
     isVisible: () => app.dataset.mode === 'workouts',
     // setMode returns early when Workouts is already showing, so close the phone drawer here.
     openWorkouts: (view) => { setMode('workouts'); setPane('list'); if (view) workouts.show(view); },
+    afterMode,
   });
   await workouts.reload();
 
@@ -1704,13 +1785,14 @@ async function init() {
     uid,
     isVisible: () => app.dataset.mode === 'books',
     openBooks: () => { setMode('books'); setPane('list'); },
+    afterMode,
     openSettings,
   });
   await books.reload();
   books.refreshServer();
 
   bindEvents();
-  initChrome();
+  chrome = initChrome();
   render();
   app.dataset.mode = '';
   const h = location.hash.slice(1);

@@ -40,6 +40,9 @@
   --strip-h: 0px;
   --pane-center: 50vw;
   --pane-width: 100vw;
+  /* Motion: the house deceleration curve, and the sideways slide between Notes, Workouts and Books. */
+  --ease-out: cubic-bezier(.16, 1, .3, 1);
+  --dur-switch: 300ms;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -419,6 +422,50 @@ body:has(.modal:not([hidden])) .toast-region { top: calc(env(safe-area-inset-top
 #app[data-mode="books"] #booksNav { display: flex; }
 #app[data-mode="books"] { grid-template-columns: 240px 1fr; }
 #app[data-mode="books"] #booksPane { display: flex; }
+
+/* Switching sections slides sideways (js/app.js setMode, View Transitions API). Notes → Workouts →
+   Books: the new section comes in from the right and pushes the old one out to the left; .vt-back
+   reverses it. What every section shares holds still: the sidebar column, the sync chip, the timer
+   bar and the now-playing strip (which becomes the Books mini player). The names only exist during
+   a switch, and taps go straight through to the section that is arriving. */
+.vt-mode .sync-chip { view-transition-name: bn-sync; }
+.vt-mode #timerBar { view-transition-name: bn-timer; }
+.vt-mode #nowStrip, .vt-mode #bkMini { view-transition-name: bn-np; }
+@media (min-width: 720px) { .vt-mode #sidebar { view-transition-name: bn-side; } }
+/* Set by setMode on a held piece that sits elsewhere in the new section: it travels with it instead. */
+html.vt-mode .sync-chip.vt-loose, html.vt-mode #timerBar.vt-loose { view-transition-name: none; }
+html.vt-mode::view-transition { pointer-events: none; }
+/* The sidebar column stays on top: a timer pill sliding out with Workouts passes under it like the rest. */
+html.vt-mode::view-transition-group(bn-side) { z-index: 1; }
+html.vt-mode::view-transition-group(*) { animation-duration: var(--dur-switch); animation-timing-function: var(--ease-out); }
+@media (prefers-reduced-motion: no-preference) {
+  /* root is the section itself. A held piece that only one side has (the tablet's sidebar column,
+     a timer bar the timer screen hides) travels with its own section instead of fading over it. */
+  html.vt-mode::view-transition-old(root), html.vt-mode::view-transition-new(root),
+  html.vt-mode::view-transition-old(*):only-child, html.vt-mode::view-transition-new(*):only-child {
+    mix-blend-mode: normal; animation-duration: var(--dur-switch); animation-timing-function: var(--ease-out); animation-fill-mode: both;
+  }
+  html.vt-mode::view-transition-old(root), html.vt-mode::view-transition-old(*):only-child { animation-name: bn-slide-to-left; }
+  html.vt-mode::view-transition-new(root), html.vt-mode::view-transition-new(*):only-child { animation-name: bn-slide-from-right; }
+  html.vt-mode.vt-back::view-transition-old(root), html.vt-mode.vt-back::view-transition-old(*):only-child { animation-name: bn-slide-to-right; }
+  html.vt-mode.vt-back::view-transition-new(root), html.vt-mode.vt-back::view-transition-new(*):only-child { animation-name: bn-slide-from-left; }
+  /* The strip and the Books mini player look alike: move one picture between them, not a double image. */
+  /* (The :only-child rules above are more specific, so a strip with no partner still slides.) */
+  html.vt-mode::view-transition-old(bn-np) { animation: none; opacity: 0; }
+  html.vt-mode::view-transition-new(bn-np) { animation: none; }
+}
+@keyframes bn-slide-to-left { to { transform: translateX(-100vw); } }
+@keyframes bn-slide-from-right { from { transform: translateX(100vw); } }
+@keyframes bn-slide-to-right { to { transform: translateX(100vw); } }
+@keyframes bn-slide-from-left { from { transform: translateX(-100vw); } }
+@keyframes bn-fade-out { to { opacity: 0; } }
+@keyframes bn-fade-in { from { opacity: 0; } }
+/* Reduced motion: nothing travels; the sections cross-fade quickly in place. */
+@media (prefers-reduced-motion: reduce) {
+  html.vt-mode::view-transition-group(*) { animation: none; }
+  html.vt-mode::view-transition-old(*) { animation: bn-fade-out 150ms ease both; mix-blend-mode: plus-lighter; }
+  html.vt-mode::view-transition-new(*) { animation: bn-fade-in 150ms ease both; mix-blend-mode: plus-lighter; }
+}
 
 /* Sync chip in the phone top bars: the save/sync state at a glance. */
 .sync-chip {
