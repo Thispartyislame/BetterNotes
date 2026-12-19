@@ -173,9 +173,10 @@ export function closeMenu(returnFocus = false) {
 /**
  * A small menu next to `anchor`, positioned fixed so scrolling containers can't clip it.
  * Items: { label, icon?, danger?, checked?, disabled?, onSelect } or 'sep'.
+ * `note` is an optional line of plain text above the items (facts about the thing the menu acts on).
  * Keyboard: arrows move, Enter/Space choose, Esc or Tab closes and returns focus.
  */
-export function popMenu(anchor, items, { label = '', align = 'end' } = {}) {
+export function popMenu(anchor, items, { label = '', align = 'end', note = '' } = {}) {
   if (openMenuEl?.anchor === anchor) return closeMenu(true);
   closeMenu();
   const m = document.createElement('div');
@@ -183,7 +184,7 @@ export function popMenu(anchor, items, { label = '', align = 'end' } = {}) {
   m.setAttribute('role', 'menu');
   if (label) m.setAttribute('aria-label', label);
   const real = items.filter((it) => it && it !== 'sep');
-  m.innerHTML = items.map((it) => {
+  m.innerHTML = (note ? `<p class="pop-note">${esc(note)}</p>` : '') + items.map((it) => {
     if (it === 'sep') return '<div class="pop-sep" role="separator"></div>';
     if (!it) return '';
     const i = real.indexOf(it);
@@ -239,6 +240,18 @@ document.addEventListener('pointerdown', (e) => {
 }, true);
 window.addEventListener('resize', () => closeMenu());
 document.addEventListener('scroll', (e) => { if (openMenuEl && !openMenuEl.contains(e.target)) closeMenu(); }, true);
+
+/* ---------------- Chip rows ---------------- */
+
+/** Phones scroll a row of .chips sideways; fade the edge that has more chips past it. */
+export function chipFade(el) {
+  if (!el) return;
+  const max = el.scrollWidth - el.clientWidth;
+  el.classList.toggle('fade-start', el.scrollLeft > 2);
+  el.classList.toggle('fade-end', max - el.scrollLeft > 2);
+}
+document.addEventListener('scroll', (e) => { if (e.target.classList?.contains('chips')) chipFade(e.target); }, true);
+window.addEventListener('resize', () => document.querySelectorAll('.chips').forEach(chipFade));
 
 /* ---------------- Bottom chrome ---------------- */
 // Everything pinned to the bottom of the screen (workout tabs, book tabs, mini player,

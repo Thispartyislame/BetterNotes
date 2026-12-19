@@ -5,7 +5,7 @@ import { CATEGORIES, EXERCISES, BUILTIN_ROUTINES } from './exercises.js';
 import { timer, fmtClock } from './timer.js';
 import { pushStatus, enablePush, disablePush, schedulePush } from './push.js';
 import { icon } from './icons.js';
-import { confirmSheet, choiceSheet, popMenu } from './ui.js';
+import { confirmSheet, choiceSheet, popMenu, chipFade } from './ui.js';
 import { createRecords, LABELS, fmtValue, fmtSetValues, fmtNum, fmtSecs, bestSet, sessionPRs } from './records.js';
 import { lineChart } from './chart.js';
 
@@ -322,7 +322,15 @@ export function initWorkouts(ctx) {
     if (active() !== w) return; // changed by another device while the sheet was open
     // Exactly as it was, for Reopen on the toast.
     const before = JSON.parse(JSON.stringify(w));
-    if (countThem) unchecked.forEach((s) => (s.done = true));
+    if (countThem) {
+      // Same fill as ticking each set: blanks take the suggestion shown in them. Work out every
+      // fill first, so each set gets the hint that was on screen, then apply.
+      const fills = w.entries.flatMap((e) => e.sets.filter((s) => unchecked.includes(s)).map((s) => [s, suggestedFill(e, s, w)]));
+      for (const [s, filled] of fills) {
+        Object.assign(s, filled);
+        s.done = true;
+      }
+    }
     w.entries.forEach((e) => (e.sets = e.sets.filter((s) => s.done)));
     w.entries = w.entries.filter((e) => e.sets.length);
     w.endedAt = Date.now();
@@ -414,6 +422,14 @@ export function initWorkouts(ctx) {
     return `Set ${i + 1}${what ? ` · ${what}` : ''}`;
   }
 
+  /** The suggestions a set's empty fields take when it is counted as done (ticked, or "Count it and finish"). */
+  function suggestedFill(entry, set, w) {
+    const h = hints(entry, entry.sets.indexOf(set), lastPerformance(entry.exerciseId, w.id));
+    const filled = {};
+    for (const [k, v] of Object.entries(h)) if (num(set[k]) == null && num(v) != null) filled[k] = String(v);
+    return filled;
+  }
+
   /**
    * Check a set off (or back on). Empty fields take their suggestion: the weight and reps shown
    * as hints are exactly what gets logged. Reps (or time) are required. A weighted exercise with
@@ -425,9 +441,7 @@ export function initWorkouts(ctx) {
     const ex = exById(entry.exerciseId);
     if (!set.done) {
       const i = entry.sets.indexOf(set);
-      const h = hints(entry, i, lastPerformance(entry.exerciseId, w.id));
-      const filled = {};
-      for (const [k, v] of Object.entries(h)) if (num(set[k]) == null && num(v) != null) filled[k] = String(v);
+      const filled = suggestedFill(entry, set, w);
       const need = ex.type === 'cardio' ? 'mins' : ex.type === 'timed' ? 'secs' : 'reps';
       if ((num(set[need]) ?? num(filled[need])) == null) {
         toast(`Enter ${need === 'mins' ? 'minutes' : need === 'secs' ? 'seconds' : 'reps'} for set ${i + 1} first.`);
@@ -533,7 +547,8 @@ export function initWorkouts(ctx) {
     updateBar();
   }
 
-  const emptyState = (ic, text, action = '') => `<div class="empty-card"><span class="empty-icon">${icon(ic, { size: 28 })}</span><p class="muted">${text}</p>${action}</div>`;
+  /** The shared empty state (as in Audiobooks): icon, optional title, a line of text, optional action. */
+  const emptyState = (ic, text, action = '', title = '') => `<div class="empty-card"><span class="empty-icon">${icon(ic, { size: 28 })}</span>${title ? `<h2 class="empty-title">${esc(title)}</h2>` : ''}<p class="muted">${text}</p>${action}</div>`;
 
   function renderStart() {
     const done = ws.workouts.filter((w) => w.endedAt);
@@ -641,20 +656,21 @@ export function initWorkouts(ctx) {
   function renderHistory() {
     const done = ws.workouts.filter((w) => w.endedAt).sort((a, b) => b.startedAt - a.startedAt);
     if (!done.length) {
-      return `<div class="wk-page"><h1 class="wk-h1 dup-title">History</h1>${emptyState('history', 'Finished workouts show up here, with every set you logged.', `<button class="primary with-icon" data-action="go-workout">${icon('workouts')}Start a workout</button>`)}</div>`;
+      return `<div class="wk-page"><h1 class="wk-h1 dup-title">History</h1>${emptyState('history', 'Finished workouts show up here, with every set you logged.', `<button class="primary with-icon" data-action="go-workout">${icon('workouts')}Start a workout</button>`, 'No workouts yet')}</div>`;
     }
-    let month = '';
-    const items = done
-      .map((w) => {
-        const m = new Date(w.startedAt).toLocaleDateString([], { month: 'long', year: 'numeric' });
-        const head = m !== month ? `<h2 class="wk-h2">${esc((month = m))}</h2>` : '';
-        return `${head}<button class="hist-item" data-action="open-workout" data-id="${esc(w.id)}">
+    // One grouped list per month, under the month's section label.
+    const months = [];
+    for (const w of done) {
+      const m = new Date(w.startedAt).toLocaleDateString([], { month: 'long', year: 'numeric' });
+      if (months.at(-1)?.m !== m) months.push({ m, list: [] });
+      months.at(-1).list.push(w);
+    }
+    const row = (w) => `<button class="hist-item" data-action="open-workout" data-id="${esc(w.id)}">
           <span class="hist-main"><span class="card-title">${esc(w.name)}</span><span class="muted small hist-date">${esc(fmtDate(w.startedAt))} · ${esc(fmtDur(w.endedAt - w.startedAt))}</span></span>
           <span class="hist-stats small"><span>${plural(w.entries.length, 'exercise')}</span><span>${plural(doneSets(w), 'set')}</span>${volume(w) ? `<span>${Math.round(volume(w)).toLocaleString()} ${unit()}</span>` : ''}</span>
           ${icon('chevron-right', { size: 18, cls: 'hist-go' })}
         </button>`;
-      })
-      .join('');
+    const items = months.map(({ m, list }) => `<h2 class="wk-h2">${esc(m)}</h2><div class="row-group">${list.map(row).join('')}</div>`).join('');
     return `<div class="wk-page"><h1 class="wk-h1 dup-title">History</h1>${items}</div>`;
   }
 
@@ -748,14 +764,6 @@ export function initWorkouts(ctx) {
     return `<div class="chips" role="group" aria-label="${esc(label)}">${cats.map((c) => `<button class="chip-btn ${c.id === current ? 'on' : ''}" data-action="${action}" data-id="${c.id}" aria-pressed="${c.id === current}">${esc(c.name)}</button>`).join('')}</div>`;
   }
 
-  /** Phones scroll the category chips sideways; fade the edge that has more chips past it. */
-  function chipFade(el) {
-    const max = el.scrollWidth - el.clientWidth;
-    el.classList.toggle('fade-start', el.scrollLeft > 2);
-    el.classList.toggle('fade-end', max - el.scrollLeft > 2);
-  }
-  document.addEventListener('scroll', (e) => { if (e.target.classList?.contains('chips')) chipFade(e.target); }, true);
-  window.addEventListener('resize', () => document.querySelectorAll('#workoutPane .chips, #wkModalCard .chips').forEach(chipFade));
 
   function exItem(e, action, added) {
     const on = added.has(e.id);
@@ -768,15 +776,15 @@ export function initWorkouts(ctx) {
   }
 
   function exerciseListHTML(list, action, added = new Set(), recent = []) {
-    if (!list.length) return '<div class="empty-card muted">No exercises match. Try a machine name or a muscle, or add a custom exercise.</div>';
-    let cat = '';
-    const top = recent.length ? `<h3 class="list-cat">Recent</h3>${recent.map((e) => exItem(e, action, added)).join('')}` : '';
-    return top + list
-      .map((e) => {
-        const head = e.category !== cat ? `<h3 class="list-cat">${esc(catName((cat = e.category)))}</h3>` : '';
-        return head + exItem(e, action, added);
-      })
-      .join('');
+    if (!list.length) return emptyState('search', 'No exercises match. Try a machine name or a muscle, or add a custom exercise.');
+    // One grouped list per category (and Recent first), each under its section label.
+    const groups = recent.length ? [{ name: 'Recent', list: recent }] : [];
+    let cat = null;
+    for (const e of list) {
+      if (e.category !== cat) groups.push({ name: catName((cat = e.category)), list: [] });
+      groups.at(-1).list.push(e);
+    }
+    return groups.map((g) => `<h3 class="list-cat">${esc(g.name)}</h3><div class="row-group">${g.list.map((e) => exItem(e, action, added)).join('')}</div>`).join('');
   }
 
   /** Exercises from finished workouts, most recent first, each once. */
@@ -884,7 +892,7 @@ export function initWorkouts(ctx) {
         ${n > 1 ? `<div class="range-chips" role="group" aria-label="Chart range">${RANGES.map(([id, l]) => `<button class="chip-btn" data-action="prog-range" data-id="${id}" aria-pressed="false">${l}</button>`).join('')}</div>` : ''}</div>
       <div class="prog-chart" id="progChart" data-ex="${esc(exId)}"></div>
       <h3 class="wk-h3">Recent workouts</h3>
-      <ul class="sess-list">${recent}</ul>
+      <ul class="sess-list row-group">${recent}</ul>
     </section>`;
   }
 

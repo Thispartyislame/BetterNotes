@@ -1462,7 +1462,9 @@ function settings() {
   return { units: store.get('bn.units', 'lb'), rest: Number(store.get('bn.rest', '90')) || 90 };
 }
 
-async function openSettings() {
+/** Opens Settings at the top, or scrolled to a section ('books' → Audiobooks). */
+async function openSettings(section) {
+  if (typeof section !== 'string') section = null;
   const f = $('#settingsForm');
   f.units.value = settings().units;
   f.rest.value = String(settings().rest);
@@ -1470,8 +1472,19 @@ async function openSettings() {
   f.skipFwd.value = store.get('bn.skipFwd', '30');
   f.token.value = getToken();
   $('#settingsSaved').textContent = 'Changes save as you make them.';
-  $('#settingsDialog').showModal();
+  const dlg = $('#settingsDialog');
+  dlg.showModal();
+  const head = { books: '#setBk', workouts: '#setWk', sync: '#setSync' }[section];
+  const target = head && $(head)?.closest('section');
+  const reveal = (smooth) => {
+    if (!target || !dlg.open) return;
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    target.scrollIntoView({ block: 'start', behavior: smooth && !reduce ? 'smooth' : 'auto' });
+  };
+  if (target) requestAnimationFrame(() => { reveal(true); if (section === 'books') f.skipBack.focus({ preventScroll: true }); });
+  else dlg.scrollTop = 0;
   const h = await serverHealth(true);
+  const before = target?.offsetTop;
   $('#serverInfo').innerHTML = h
     ? `Connected to your home server <b>${esc(h.name || 'BetterNotes')}</b>.${h.auth ? ' It asks for a password.' : ''}`
     : 'No home server found, so everything stays in this browser on this device. To sync between devices:';
@@ -1479,6 +1492,8 @@ async function openSettings() {
   renderDownloadUsage();
   $('#tokenRow').hidden = !h;
   $('#syncNowBtn').hidden = !h;
+  // The Sync section above may have grown or shrunk: keep the requested section in view.
+  if (target && target.offsetTop !== before) reveal(false);
 }
 
 /** Settings → Audiobooks → Downloads: space used by books downloaded from the home server. */
@@ -1626,6 +1641,7 @@ async function init() {
     uid,
     isVisible: () => app.dataset.mode === 'books',
     openBooks: () => { setMode('books'); setPane('list'); },
+    openSettings,
   });
   await books.reload();
   books.refreshServer();

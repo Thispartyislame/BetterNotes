@@ -9,7 +9,7 @@ import { api, getToken, serverHealth } from './api.js';
 import { escapeHTML as esc } from './sanitize.js';
 import { readBlobMeta, AUDIO_EXT, IMAGE_EXT, natural, guessFromName } from './audiometa.js';
 import { icon } from './icons.js';
-import { confirmSheet } from './ui.js';
+import { confirmSheet, popMenu, chipFade } from './ui.js';
 import { createDownloads } from './downloads.js';
 
 const $ = (s) => document.querySelector(s);
@@ -56,7 +56,6 @@ const ICON = {
   moon: icon('sleep'),
   list: icon('list'),
   more: icon('more'),
-  left: icon('chevron-left'),
 };
 const STOP_WORDS = new Set(['the', 'a', 'an', 'of', 'and']);
 function monogram(title) {
@@ -90,6 +89,7 @@ export function initBooks(ctx) {
   };
   const coverUrls = new Map(); // device book id -> object URL
   let cur = null; // { book, track, nav }
+  let dismissed = false; // closed (or removed) on purpose: don't bring another book back until one is opened
   let objectUrl = null;
   let pendingSeek = null;
   let lastSave = 0;
@@ -244,7 +244,7 @@ export function initBooks(ctx) {
         else audio.currentTime = p.pos || 0;
       }
     }
-    if (!cur) await restoreLast();
+    if (!cur && !dismissed) await restoreLast();
     update();
   }
 
@@ -326,6 +326,7 @@ export function initBooks(ctx) {
   }
 
   async function open(b, { play = true, show = true } = {}) {
+    dismissed = false;
     if (cur?.book.id === b.id) {
       if (show) showView('listen');
       if (play && audio.paused) playNow();
@@ -900,6 +901,7 @@ export function initBooks(ctx) {
   }
 
   function closePlayer() {
+    dismissed = true;
     saveProgress(true);
     audio.pause();
     audio.removeAttribute('src');
@@ -984,13 +986,13 @@ export function initBooks(ctx) {
       : bs.piState === 'error' ? `<p class="small danger-text">Your home server answered, but its library couldn’t be read (${esc(bs.piError)}). Try Refresh, or restart the server.</p>`
       : bs.piState === 'offline' && books.length ? offlineLine('Can’t reach your home server. Downloaded books still play; the rest need the server.') : '';
     const offlineBooks = bs.device.length || dl.all().some((r) => r.state === 'done');
-    const chip = (v, label) => `<button class="bk-chip${bs.filter === v ? ' on' : ''}" data-act="filter" data-v="${v}" aria-pressed="${bs.filter === v}">${label}</button>`;
+    const chip = (v, label) => `<button class="chip-btn${bs.filter === v ? ' on' : ''}" data-act="filter" data-v="${v}" aria-pressed="${bs.filter === v}">${label}</button>`;
     return `<div class="wk-page bk-page">
       <div class="title-row">
         <h1 class="wk-h1">Audiobooks</h1>
         <div class="bk-head-actions">
-          ${['ok', 'error'].includes(bs.piState) ? `<button class="ghost small" data-act="rescan" title="Look for new books on your home server">${icon('sync', { size: 16 })}Refresh</button>` : ''}
-          <button class="primary small" data-act="add" title="Add audiobook files from this device">${icon('plus', { size: 16 })}Add</button>
+          ${['ok', 'error'].includes(bs.piState) ? `<button class="icon-btn bk-refresh" data-act="rescan" title="Refresh: look for new books on your home server" aria-label="Refresh">${icon('sync', { size: 18 })}</button>` : ''}
+          <button class="ghost with-icon" data-act="add" title="Add audiobook files from this device">${icon('plus', { size: 18 })}Add</button>
         </div>
       </div>
       ${piNote}
@@ -1003,7 +1005,7 @@ export function initBooks(ctx) {
             ${[['title', 'Title'], ['author', 'Author'], ['played', 'Recently played'], ['added', 'Recently added']].map(([v, l]) => `<option value="${v}"${bs.sort === v ? ' selected' : ''}>${l}</option>`).join('')}
           </select>
         </div>
-        <div class="bk-chips" role="group" aria-label="Show">${chip('all', 'All')}${chip('listening', 'In progress')}${chip('new', 'Not started')}${chip('finished', 'Finished')}${offlineBooks || bs.filter === 'downloaded' ? chip('downloaded', 'Downloaded') : ''}</div>
+        <div class="chips" role="group" aria-label="Show">${chip('all', 'All')}${chip('listening', 'In progress')}${chip('new', 'Not started')}${chip('finished', 'Finished')}${offlineBooks || bs.filter === 'downloaded' ? chip('downloaded', 'Downloaded') : ''}</div>
         <div id="bkResults">${resultsHTML()}</div>
       `}
     </div>`;
@@ -1015,10 +1017,10 @@ export function initBooks(ctx) {
   }
 
   function emptyHTML() {
-    return `<div class="bk-empty">
-      <div class="bk-empty-icon">${icon('books', { size: 48 })}</div>
-      <h2>Your audiobook shelf is empty</h2>
-      <p>Add books you own: MP3, M4B/M4A, AAC, OGG/Opus or FLAC. A folder of tracks becomes one book, and the cover and chapters are read from the files.</p>
+    return `<div class="empty-card bk-empty">
+      <span class="empty-icon">${icon('books', { size: 28 })}</span>
+      <h2 class="empty-title">Your audiobook shelf is empty</h2>
+      <p class="muted">Add books you own: MP3, M4B/M4A, AAC, OGG/Opus or FLAC. A folder of tracks becomes one book, and the cover and chapters are read from the files.</p>
       <div class="bk-empty-actions">
         <button class="primary" data-act="add-files">${icon('plus', { size: 18 })}Add files</button>
         <button class="ghost" data-act="add-folder">${icon('folder', { size: 18 })}Add a folder</button>
@@ -1035,9 +1037,9 @@ export function initBooks(ctx) {
 
   /** Nothing to show while the server is away: say so once, instead of "your shelf is empty". */
   function offlineEmptyHTML() {
-    return `<div class="bk-empty">
-      <div class="bk-empty-icon">${icon('cloud-off', { size: 44 })}</div>
-      <h2>Can’t reach your home server</h2>
+    return `<div class="empty-card bk-empty">
+      <span class="empty-icon">${icon('cloud-off', { size: 28 })}</span>
+      <h2 class="empty-title">Can’t reach your home server</h2>
       <p class="muted">Downloaded books will appear here. Books on the server show up again once it’s reachable.</p>
       <div class="bk-empty-actions">
         <button class="primary" data-act="rescan">${icon('sync', { size: 18 })}Retry</button>
@@ -1047,9 +1049,9 @@ export function initBooks(ctx) {
   }
 
   function nothingPlayingHTML() {
-    return `<div class="bk-empty">
-      <div class="bk-empty-icon">${icon('books', { size: 48 })}</div>
-      <h2>Nothing playing yet</h2>
+    return `<div class="empty-card bk-empty">
+      <span class="empty-icon">${icon('books', { size: 28 })}</span>
+      <h2 class="empty-title">Nothing playing yet</h2>
       <p class="muted">Pick a book from your library. When you come back, it picks up where you left off.</p>
       <div class="bk-empty-actions"><button class="primary" data-act="library">Go to library</button></div>
     </div>`;
@@ -1060,15 +1062,15 @@ export function initBooks(ctx) {
     const b = cur.book;
     return `<div class="bk-player">
       <div class="bk-player-top">
-        <button class="bk-top-btn" data-act="library" aria-label="Back to library">${ICON.left}<span>Library</span></button>
+        <button class="ghost small with-icon back-link" data-act="library" aria-label="Back to library">${icon('back', { size: 18 })}Library</button>
         <span class="spacer"></span>
-        <button class="bk-top-btn" data-act="more" aria-label="More options" title="More options">${ICON.more}</button>
+        <button class="icon-btn" data-act="more" aria-label="More options" title="More options" aria-haspopup="menu" aria-expanded="false">${ICON.more}</button>
       </div>
       ${coverHTML(b, 'big')}
       <div class="bk-meta">
         <h1 class="bk-title">${esc(b.title)}</h1>
         <div class="muted">${esc(b.author)}</div>
-        <button class="bk-chapter" data-act="chapters" id="bkChapter" aria-label="Chapters"></button>
+        <button class="bk-chapter" data-act="chapters" id="bkChapter" aria-label="Chapters" aria-haspopup="dialog"></button>
         <div id="bkDl" class="bk-dl" data-key=""></div>
       </div>
       <div class="bk-seek">
@@ -1097,6 +1099,7 @@ export function initBooks(ctx) {
       content.dataset.view = bs.view;
       content.dataset.book = bs.view === 'listen' ? cur?.book.id || '' : '';
       if (bs.view === 'books') libKey = libraryKey();
+      content.querySelectorAll('.chips').forEach(chipFade);
       document.querySelectorAll('[data-bview]').forEach((b) => {
         b.classList.toggle('active', b.dataset.bview === bs.view);
         if (b.dataset.bview === bs.view) b.setAttribute('aria-current', 'page');
@@ -1140,11 +1143,13 @@ export function initBooks(ctx) {
     const set = (id, v) => { const el = document.getElementById(id); if (el && el.textContent !== v) el.textContent = v; };
     set('bkElapsed', fmtTime(t - n.start));
     set('bkRemain', len ? `−${fmtTime((end - t) / rate)}` : '--:--');
-    // "Chapter 3 of 12" when the chapter has no real name; otherwise its name and where it sits.
-    const generic = !n.title || /^(chapter|part|track|kapitel|chapitre)\s*0*\d+$/i.test(n.title.trim());
-    const chapter = cur.nav.length > 1 ? (generic ? `Chapter ${idx + 1} of ${cur.nav.length}` : `${n.title} · ${idx + 1} of ${cur.nav.length}`) : '';
+    // Same label as the chapter list. "Part 3 of 12" when the name is just its number;
+    // otherwise its name and where it sits.
+    const label = n.title || `Chapter ${idx + 1}`;
+    const num = /^(?:chapter|part|track|kapitel|chapitre)\s*0*(\d+)$/i.exec(label.trim());
+    const chapter = cur.nav.length > 1 ? (num && Number(num[1]) === idx + 1 ? `${label} of ${cur.nav.length}` : `${label} · ${idx + 1} of ${cur.nav.length}`) : '';
     set('bkChapter', chapter);
-    $('#bkChapter')?.setAttribute('aria-label', chapter ? `Chapter ${idx + 1} of ${cur.nav.length}: ${n.title}. Show chapters` : 'Chapters');
+    $('#bkChapter')?.setAttribute('aria-label', chapter ? `${chapter}. Show chapters` : 'Chapters');
     const p = { ...prog(cur.book.id), track: cur.track, pos: t, finished: false };
     const s = stats(cur.book, p);
     set('bkBookLeft', s.left != null ? `${fmtLeft(s.left / rate)} in book · ${Math.round(s.frac * 100)}%` : `${Math.round(s.frac * 100)}% of book`);
@@ -1234,31 +1239,32 @@ export function initBooks(ctx) {
       ${sleep ? '<button class="bk-opt danger-text" data-act="set-sleep" data-v="0">Turn off</button>' : ''}
     </div>`);
   }
-  function moreSheet() {
+  /** The player's ⋯: a popup menu like every other ⋯ in the app. Skip lengths live in Settings. */
+  function moreMenu(anchor) {
     const b = cur.book;
     const s = stats(b);
     const st = b.source === 'pi' ? dl.status(b.id) : { state: 'none' };
     const where = b.source !== 'pi' ? 'Stored on this device'
       : b.offline || !onServer(b.id) ? (st.state === 'done' ? 'Downloaded · not on your home server right now' : 'Not on your home server right now')
-      : `On your home server: <code>${esc(b.path)}</code>${st.state === 'done' ? ' · Downloaded' : ''}`;
-    const dlItems = b.source !== 'pi' ? ''
-      : st.state === 'none' ? (onServer(b.id) && !needsServer(b) ? `<button class="bk-list-item" data-act="dl-start" data-id="${esc(b.id)}">${icon('download')}Download to this device</button>` : '')
-      : st.state === 'done' ? `<button class="bk-list-item danger-text" data-act="dl-remove" data-id="${esc(b.id)}">${icon('trash')}Remove download (${fmtSize(st.bytes)})</button>`
-      : `${st.state === 'paused' ? `<button class="bk-list-item" data-act="dl-resume" data-id="${esc(b.id)}">${icon('download')}Resume download</button>` : ''}<button class="bk-list-item" data-act="dl-cancel" data-id="${esc(b.id)}">${icon('close')}Cancel download</button>`;
-    openSheet(`${sheetHead(esc(b.title))}
-      <p class="small muted">${where} · ${b.tracks.length} file${b.tracks.length === 1 ? '' : 's'} · ${fmtSize(b.size || 0)}${s.total ? ` · ${fmtTime(s.total, true)}` : ''}</p>
-      <div class="bk-list">
-        ${dlItems}
-        <button class="bk-list-item" data-act="restart">${icon('restart')}Start from the beginning</button>
-        <button class="bk-list-item" data-act="finish">${icon('check')}Mark as finished</button>
-        ${b.source === 'device' ? `<button class="bk-list-item" data-act="edit">${icon('edit')}Edit title and author</button><button class="bk-list-item danger-text" data-act="remove">${icon('trash')}Remove from this device</button>` : ''}
-        <button class="bk-list-item" data-act="stop">${icon('stop')}Stop and close player</button>
-      </div>
-      <h3 class="wk-h3">Skip buttons</h3>
-      <div class="bk-skip-set">
-        <label>Back <select class="text-input" id="bkSkipBack">${[5, 10, 15, 30, 45, 60].map((v) => `<option${v === skipBack() ? ' selected' : ''}>${v}</option>`).join('')}</select> s</label>
-        <label>Forward <select class="text-input" id="bkSkipFwd">${[10, 15, 30, 45, 60, 90].map((v) => `<option${v === skipFwd() ? ' selected' : ''}>${v}</option>`).join('')}</select> s</label>
-      </div>`);
+      : `On your home server${st.state === 'done' ? ' · Downloaded' : ''}`;
+    const note = `${where} · ${b.tracks.length} file${b.tracks.length === 1 ? '' : 's'} · ${fmtSize(b.size || 0)}${s.total ? ` · ${fmtTime(s.total, true)}` : ''}`;
+    const dlItems = b.source !== 'pi' ? []
+      : st.state === 'none' ? (onServer(b.id) && !needsServer(b) ? [{ label: 'Download to this device', icon: 'download', onSelect: () => startDownload(b) }] : [])
+      : st.state === 'done' ? [{ label: `Remove download (${fmtSize(st.bytes)})`, icon: 'trash', danger: true, onSelect: () => removeDownload(b) }]
+      : [
+        st.state === 'paused' && { label: 'Resume download', icon: 'download', onSelect: () => dl.resume(b.id) },
+        { label: 'Cancel download', icon: 'close', onSelect: () => cancelDownload(b.id) },
+      ];
+    popMenu(anchor, [
+      ...dlItems,
+      { label: 'Start from the beginning', icon: 'restart', onSelect: () => { setProgress(cur.book, { finished: false }); loadTrack(0, 0, true); } },
+      { label: 'Mark as finished', icon: 'check', onSelect: () => { audio.pause(); finishBook(); } },
+      b.source === 'device' && { label: 'Edit title and author', icon: 'edit', onSelect: editSheet },
+      'sep',
+      ctx.openSettings && { label: 'Skip buttons…', icon: 'settings', onSelect: () => ctx.openSettings('books') },
+      { label: 'Stop and close player', icon: 'stop', onSelect: () => { closePlayer(); showView('books'); } },
+      b.source === 'device' && { label: 'Remove from this device', icon: 'trash', danger: true, onSelect: () => removeDeviceBook(b) },
+    ], { label: `${b.title}: more options`, note });
   }
   function editSheet() {
     const b = cur.book;
@@ -1295,20 +1301,14 @@ export function initBooks(ctx) {
       case 'chapters': return cur && chaptersSheet();
       case 'speed': return speedSheet();
       case 'sleep': return sleepSheet();
-      case 'more': return cur && moreSheet();
+      case 'more': return cur && moreMenu(el);
       case 'close': return closeSheet();
       case 'goto': closeSheet(); return goChapter(Number(el.dataset.i), true);
       case 'set-speed': closeSheet(); return setSpeed(Number(el.dataset.v));
       case 'set-sleep': closeSheet(); return setSleep(el.dataset.v === 'chapter' ? 'chapter' : Number(el.dataset.v));
-      case 'restart': closeSheet(); setProgress(cur.book, { finished: false }); return loadTrack(0, 0, true);
-      case 'finish': closeSheet(); audio.pause(); return finishBook();
-      case 'stop': closeSheet(); closePlayer(); return showView('books');
-      case 'remove': closeSheet(); return removeDeviceBook(cur.book);
-      case 'edit': return editSheet();
       case 'dl-start': closeSheet(); return startDownload(bookById(el.dataset.id) || cur?.book);
       case 'dl-cancel': closeSheet(); return cancelDownload(el.dataset.id);
       case 'dl-resume': closeSheet(); return dl.resume(el.dataset.id);
-      case 'dl-remove': { closeSheet(); const b = bookById(el.dataset.id); return b && removeDownload(b); }
       case 'filter': bs.filter = el.dataset.v; ls.set('bn.bookFilter', bs.filter); return render();
       case 'rescan': {
         toast('Looking for new books on your home server…');
@@ -1329,12 +1329,6 @@ export function initBooks(ctx) {
     const el = e.target.closest('[data-act]');
     if (el) act(el);
   });
-  modal.addEventListener('change', (e) => {
-    if (e.target.id === 'bkSkipBack') ls.set('bn.skipBack', e.target.value);
-    else if (e.target.id === 'bkSkipFwd') ls.set('bn.skipFwd', e.target.value);
-    else return;
-    render();
-  });
   modal.addEventListener('submit', async (e) => {
     if (e.target.id !== 'bkEditForm') return;
     e.preventDefault();
@@ -1347,6 +1341,8 @@ export function initBooks(ctx) {
     Object.assign(cur.book, { title: rec.title, author: rec.author, cover: rec.cover });
     closeSheet();
     await reload();
+    // The open player shows the title and author too: redraw it with the new details.
+    if (bs.view === 'listen' && isVisible()) render();
     updateMediaSession();
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !modal.hidden) closeSheet(); });
