@@ -156,15 +156,96 @@ tailscale serve status            # shows https://pi.<something>.ts.net
 4. Open the app from the Home Screen, go to the **Timer** tab and tap **Turn on alerts**.
    iOS 16.4 or later is needed for watch alerts.
 
+**Note reminders** use these same alerts:
+1. Open a note and tap the **bell** (or **⋯ → Remind me…**), then pick a time.
+2. A reminder only reaches a device where alerts are turned on: **Timer → Turn on alerts** once per device,
+   or the button in the reminder sheet. On iPhone that means the Home Screen app and iOS 16.4 or later.
+3. The Pi sends reminders, so it needs to be running at the reminder time. If it was off, reminders up to
+   24 hours late are still sent when it comes back on.
+
+Moving a note to the trash stops its reminder. All upcoming reminders are listed under **☰ → Reminders**.
+
 ## 9. Nightly backups
 
 ```bash
-crontab -e
-# add this line:
-0 3 * * * cd /home/<your-username>/BetterNotes && ./scripts/backup.sh >> backups/backup.log 2>&1
+cd ~/BetterNotes && ./scripts/install-backup-cron.sh
 ```
 
-Now and then, copy `~/BetterNotes/backups/` off the Pi.
+You should see `Nightly backup is set up`, then `Saved backups/betternotes-<date>.tar.gz` and `All good`.
+From now on the Pi backs up your notes, workouts and listening positions every night at 03:00 into
+`~/BetterNotes/backups/`. It keeps the newest 7 (they're small; the SD card is not). It's safe to run again;
+it replaces an older backup line you may have added with `crontab -e`, so backups don't run twice.
+
+These backups are still on the Pi's SD card. If the card dies they go with it, so also do step 10.
+
+## 10. Back up to your PC
+
+Your Windows PC copies the newest backup from the Pi once a day (at 12:00, or soon after you log in if the PC
+was off then), checks it arrived intact, and keeps the newest 30 in a `BetterNotes-backups` folder in your user folder.
+It works at home and, through Tailscale, away from home. Backed up: notes (including reminders),
+workouts and listening positions. **Not** backed up: the audiobooks themselves, they're on the USB stick and your PC already has them.
+
+One-time setup. The commands below are filled in for this Pi: username `thispartyislame`, name `host`,
+home address `192.168.1.75`. **If your Pi is different** (for example you named it `pi` as in step 1),
+swap in yours: your username, the hostname (it's also the Tailscale name) and `PI_IP` from step 2.
+
+1. **On the Pi**, get the latest scripts and turn on nightly backups (step 9), if you haven't:
+   ```bash
+   cd ~/BetterNotes && git pull && ./scripts/install-backup-cron.sh
+   ```
+2. **On the PC**, open **PowerShell** (Start menu, type `PowerShell`, press Enter) and copy the two scripts from the Pi:
+   ```powershell
+   mkdir $HOME\BetterNotes-scripts -Force; cd $HOME\BetterNotes-scripts
+   scp thispartyislame@host:BetterNotes/scripts/windows/*.ps1 .
+   ```
+   With your own names: `scp <user>@<name>:BetterNotes/scripts/windows/*.ps1 .` (for example `scp me@pi:...`).
+   Type your Pi password when asked (nothing shows while you type). If it asks
+   `Are you sure you want to continue connecting`, type `yes`. If the name isn't found, use the IP address
+   instead (`192.168.1.75`, or your `PI_IP`).
+3. Still in PowerShell, run the setup:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\setup-backup.ps1
+   ```
+   That uses this Pi's values (`host`, `192.168.1.75`, `thispartyislame`). With your own, add them like this:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\setup-backup.ps1 -PiHost <name> -FallbackHost <PI_IP> -User <user>
+   ```
+   for example `-PiHost pi -FallbackHost 192.168.1.50 -User me`. `-PiHost` is tried first (works at home and,
+   with Tailscale on the PC, away from home); `-FallbackHost` is the home address, used if the name doesn't answer.
+   The daily task remembers these values. To change them later, run the setup again with the new ones.
+   `-ExecutionPolicy Bypass` lets this one script run without changing any Windows settings. No admin rights needed.
+   Type your Pi password once more when asked. You should see `[1/4]` to `[4/4]`, then
+   `OK: saved betternotes-<date>.tar.gz (... checksum verified)` and `All set.`
+
+**Check it's working** (any time): open the folder with `explorer $HOME\BetterNotes-backups`. The newest
+`betternotes-<date>.tar.gz` should be from last night. `pull-backup.log` in the same folder lists every copy;
+`OK` lines are good. To copy one right now: in Task Scheduler (Start menu, type `Task Scheduler`) find
+**BetterNotes backup**, right-click it and choose **Run**.
+
+**Restore from a PC copy.** The Pi's data goes back to exactly what's in that backup; anything saved on the Pi
+after it is removed from the Pi. Your phone and other devices keep their own copy, though: when they next sync,
+any edit they hold that's newer than the backup is sent back to the Pi (last edit wins). So close BetterNotes on
+your other devices first, and expect them to re-sync when you open them again.
+1. On the PC, in PowerShell (use the file name you want to restore; with your own names, use `<user>@<name>` as in step 2):
+   ```powershell
+   scp $HOME\BetterNotes-backups\betternotes-20261220-030000.tar.gz thispartyislame@host:BetterNotes/backups/
+   ```
+2. On the Pi:
+   ```bash
+   cd ~/BetterNotes && ./scripts/restore.sh backups/betternotes-20261220-030000.tar.gz
+   ```
+   You should see `Saved the current data first: backups/before-restore-<date>.tar.gz`, then `Restored ...`.
+   That `before-restore` file is the Pi's data from just before the restore. To undo, restore that file the
+   same way. It isn't deleted automatically; remove it with `rm` once you're happy.
+
+**If it doesn't work**
+- `pull-backup.log` says `could not reach the Pi`: the Pi is off, or the PC isn't on your home network and
+  Tailscale isn't running on the PC. It tries again the next day; nothing to do if the Pi is back.
+- It says `WARNING: the newest backup on the Pi is N days old`: the Pi's nightly backup stopped.
+  On the Pi run `cd ~/BetterNotes && ./scripts/install-backup-cron.sh` and read what it says.
+- `Permission denied (publickey)`: run the setup in step 3 again.
+- `WARNING: only ... MB free on the SD card` in `~/BetterNotes/backups/backup.log`: free up space, e.g. `docker image prune -f`.
+- To stop the daily copy: `powershell -ExecutionPolicy Bypass -File .\setup-backup.ps1 -Remove` (backups already on the PC stay).
 
 **Updating later:** `cd ~/BetterNotes && git pull && docker compose up -d --build`
 

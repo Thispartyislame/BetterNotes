@@ -77,7 +77,9 @@ in your browser and syncs through **your own Raspberry Pi**. There's no subscrip
 git clone https://github.com/<you>/BetterNotes.git && cd BetterNotes
 cp .env.example .env && nano .env
 docker compose up -d --build
+./scripts/install-backup-cron.sh     # nightly backups at 03:00
 # open http://<pi>:8080. Full guide, including HTTPS and Apple Watch: docs/HOME-SERVER.md
+# Copy backups to a Windows PC every day: docs/PI-QUICKSTART.md, step 10
 ```
 
 **Without Docker (any machine with Node 22+):**
@@ -100,7 +102,9 @@ with `/public` as the source, or `python3 -m http.server` inside `public/`). Dat
 ## How data is stored
 - Each device keeps everything in its browser's IndexedDB, so the app is fully usable offline.
 - Changes are queued and synced with the Pi (last edit wins on conflicts). Deletions sync too.
-- On the Pi, each record is a JSON file in the `betternotes-data` Docker volume. Use `scripts/backup.sh` for nightly backups.
+- On the Pi, each record is a JSON file in the `betternotes-data` Docker volume. Run `scripts/install-backup-cron.sh` once for
+  nightly backups, and let a Windows PC copy them off the Pi daily with `scripts/windows/setup-backup.ps1`
+  (steps: [docs/PI-QUICKSTART.md, step 10](docs/PI-QUICKSTART.md#10-back-up-to-your-pc)).
 
 ## Project layout
 ```
@@ -120,6 +124,8 @@ public/                 The web app (no build step)
 server/server.js        Home server: static files, /api/sync, /api/push, /api/books
 server/books.js         Audiobook folder scanner and streaming (HTTP Range)
 Dockerfile, docker-compose.yml, .env.example
-scripts/backup.sh, restore.sh
+scripts/backup.sh, restore.sh, install-backup-cron.sh  Backups on the Pi
+scripts/windows/        PowerShell scripts that copy backups to a Windows PC
 docs/HOME-SERVER.md     Raspberry Pi plan & setup guide
+docs/PI-QUICKSTART.md   Short Pi setup, incl. backups to your PC
 ```

@@ -30,6 +30,7 @@ const log = (...a) => console.log(new Date().toISOString(), ...a);
 
 const indexFile = path.join(DATA_DIR, 'index.json');
 const pushFile = path.join(DATA_DIR, 'push.json');
+const remindersFile = path.join(DATA_DIR, 'reminders.json');
 let index = { serverId: '', seq: 0, items: {} };
 let pushState = { vapid: null, subs: {} };
 const library = createLibrary({ dir: BOOKS_DIR, cacheFile: path.join(DATA_DIR, 'books-cache.json'), log });
@@ -61,6 +62,8 @@ async function init() {
     log('Generated new VAPID keys for push notifications');
   }
   webpush.setVapidDetails(VAPID_SUBJECT, pushState.vapid.publicKey, pushState.vapid.privateKey);
+  const ledger = await readJSON(remindersFile, {});
+  sentReminders = ledger && typeof ledger === 'object' && !Array.isArray(ledger) ? ledger : {};
 }
 
 // Serialize all writes so sequence numbers stay consistent.
@@ -88,9 +91,11 @@ async function applyChange(c) {
   }
   if (deleted) {
     await fs.rm(recordPath(c.store, c.id), { force: true });
+    if (c.store === 'notes') trackReminder(c.id, null);
   } else {
     if (!c.record || typeof c.record !== 'object' || c.record.id !== c.id) return;
     await writeJSON(recordPath(c.store, c.id), c.record);
+    if (c.store === 'notes') trackReminder(c.id, c.record);
   }
   index.items[key] = { store: c.store, id: c.id, rev: ++index.seq, updatedAt, deleted };
 }
@@ -133,11 +138,13 @@ function cancelJobs(subId) {
   jobs.delete(subId);
 }
 
-async function sendPush(subId, payload) {
+const TIMER_PUSH = { TTL: 120, urgency: 'high', topic: 'bn-timer' };
+
+async function sendPush(subId, payload, options = TIMER_PUSH) {
   if (!hasSub(subId)) return;
   const sub = pushState.subs[subId];
   try {
-    await webpush.sendNotification(sub.subscription, JSON.stringify(payload), { TTL: 120, urgency: 'high', topic: 'bn-timer' });
+    await webpush.sendNotification(sub.subscription, JSON.stringify(payload), options);
   } catch (err) {
     log('Push failed', err.statusCode || '', err.body || err.message);
     if (err.statusCode === 404 || err.statusCode === 410) {
@@ -155,6 +162,103 @@ function schedule(subId, list) {
     .filter((j) => j && typeof j === 'object' && Number.isFinite(+j.delay) && +j.delay >= 0 && +j.delay < 6 * 3600 * 1000)
     .map((j) => setTimeout(() => sendPush(subId, { title: String(j.title || 'Timer').slice(0, 120), body: String(j.body || '').slice(0, 240), tag: 'bn-timer', url: './#timer' }), +j.delay));
   jobs.set(subId, timers);
+}
+
+/* ---------------- note reminders ---------------- */
+// Notes may carry `reminder: { at: <epoch ms>, done?: boolean }`. The server pushes each
+// (noteId, at) once to every subscription. `pending` holds only due-able reminders (small),
+// kept current by applyChange(); one timer is armed for the earliest one.
+
+const REMINDER_GRACE = 24 * 3600 * 1000; // send at most this late (e.g. after downtime)
+const LEDGER_KEEP = 30 * 24 * 3600 * 1000;
+const MAX_TIMEOUT = 2 ** 31 - 1;
+const pending = new Map(); // noteId -> { at, title }
+let sentReminders = {}; // "<noteId>:<at>" -> sent/handled epoch ms (persisted in reminders.json)
+let reminderTimer = null;
+let reminderTimerAt = Infinity;
+let remindersReady = false;
+
+const ledgerKey = (id, at) => `${id}:${at}`;
+const handled = (id, at) => Object.hasOwn(sentReminders, ledgerKey(id, at));
+
+// A note in the trash (`trashed: true`, as public/js/app.js sets it) is treated like a deleted
+// one: not pending. Restoring it re-runs this with `trashed: false`, so a still-unhandled
+// reminder becomes pending again (and the 24 h grace / ledger rules apply as usual).
+function trackReminder(id, record) {
+  const r = record?.reminder;
+  const at = r && typeof r === 'object' ? r.at : undefined;
+  if (record?.trashed === true || typeof at !== 'number' || !Number.isFinite(at) || r.done === true || handled(id, at)) {
+    if (pending.delete(id) && remindersReady) armReminders();
+    return;
+  }
+  const title = typeof record.title === 'string' ? record.title.trim().slice(0, 120) : '';
+  pending.set(id, { at, title });
+  if (remindersReady) armReminders();
+}
+
+function armReminders() {
+  let next = Infinity;
+  for (const p of pending.values()) if (p.at < next) next = p.at;
+  if (next === reminderTimerAt) return;
+  clearTimeout(reminderTimer);
+  reminderTimer = null;
+  reminderTimerAt = next;
+  if (next === Infinity) return;
+  const delay = Math.min(Math.max(next - Date.now(), 0), MAX_TIMEOUT);
+  reminderTimer = setTimeout(() => {
+    reminderTimer = null;
+    reminderTimerAt = Infinity;
+    fireReminders().catch((err) => log('Reminder run failed', err.message)).finally(armReminders);
+  }, delay);
+}
+
+// A short, URL-safe topic per note so a newer reminder replaces an undelivered older one
+// for the same note, without touching the timer's 'bn-timer' topic.
+const reminderTopic = (id) => 'r' + crypto.createHash('sha256').update(id).digest('base64url').slice(0, 22);
+
+async function fireReminders() {
+  const now = Date.now();
+  const due = [];
+  for (const [id, p] of pending) {
+    if (p.at > now) continue;
+    pending.delete(id);
+    if (handled(id, p.at)) continue;
+    sentReminders[ledgerKey(id, p.at)] = now;
+    due.push([id, p]);
+  }
+  if (!due.length) return;
+  for (const [k, t] of Object.entries(sentReminders)) {
+    if (!(now - t < LEDGER_KEEP)) delete sentReminders[k];
+  }
+  // Record before sending: a crash mid-send loses one alert rather than repeating it.
+  await exclusive(() => writeJSON(remindersFile, sentReminders));
+  for (const [id, p] of due) {
+    if (now - p.at > REMINDER_GRACE) { log(`Reminder ${id} skipped (over 24 h overdue)`); continue; }
+    const subs = Object.keys(pushState.subs);
+    if (!subs.length) { log(`Reminder ${id} handled, no push subscriptions`); continue; }
+    const payload = { title: 'Reminder', body: p.title || 'Untitled note', tag: `bn-reminder-${id}`, url: `./#note/${id}` };
+    const options = { TTL: 21600, urgency: 'high', topic: reminderTopic(id) };
+    await Promise.all(subs.map((subId) => sendPush(subId, payload, options)));
+    log(`Reminder ${id} sent to ${subs.length} subscription(s)`);
+  }
+}
+
+// Startup: build `pending` from the notes on disk. Runs inside exclusive() so a sync can't
+// write a newer version between our read and the index update. Files without the
+// "reminder" key are skipped before parsing.
+async function loadReminders() {
+  await exclusive(async () => {
+    for (const it of Object.values(index.items)) {
+      if (it.store !== 'notes' || it.deleted) continue;
+      let text;
+      try { text = await fs.readFile(recordPath('notes', it.id), 'utf8'); } catch { continue; }
+      if (!text.includes('"reminder"')) continue;
+      try { trackReminder(it.id, JSON.parse(text)); } catch { /* corrupt file; ignore */ }
+    }
+  });
+  remindersReady = true;
+  log(`Reminders: ${pending.size} pending`);
+  armReminders();
 }
 
 /* ---------------- http ---------------- */
@@ -296,5 +400,6 @@ server.listen(PORT, () => {
   if (!existsSync(path.join(PUBLIC_DIR, 'index.html'))) log('WARNING: index.html not found in PUBLIC_DIR');
   log(`Audiobooks folder: ${BOOKS_DIR}${existsSync(BOOKS_DIR) ? '' : ' (not found: mount your audiobooks there)'}`);
   library.ensure(true).catch((err) => log('Audiobook scan failed', err.message));
+  loadReminders().catch((err) => log('Reminder scan failed', err.message));
 });
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { log('Shutting down'); server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 3000).unref(); });

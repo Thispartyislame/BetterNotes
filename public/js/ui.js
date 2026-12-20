@@ -17,22 +17,25 @@ let toastStarted = 0;
  *   toast('Saved')
  *   toast('Saved', 4000)                                   // old signature: duration in ms
  *   toast('Moved to trash', { action: 'Undo', onAction })  // visible action button, longer duration
+ *   toast('Reminder: Gym', { actions: [{ label: 'Open', onAction }, { label: 'Done', onAction }] })
  * @returns {{ close: () => void }}
  */
 export function toast(message, opts = {}) {
   if (typeof opts === 'number') opts = { duration: opts };
   const { action = '', onAction = null, duration } = opts;
+  // Several actions (e.g. a reminder's Open and Done): actions: [{ label, onAction }].
+  const actions = action ? [{ label: action, onAction }] : (opts.actions || []).filter((a) => a?.label);
   const region = $('#toast');
   if (!region) return { close() {} };
-  const ms = duration ?? (action ? 6000 : 2600);
-  region.innerHTML = `<div class="toast-card${action ? ' has-action' : ''}"><span class="toast-msg">${esc(message)}</span>${action ? `<button type="button" class="toast-action">${esc(action)}</button>` : ''}</div>`;
+  const ms = duration ?? (actions.length ? 6000 : 2600);
+  region.innerHTML = `<div class="toast-card${actions.length ? ' has-action' : ''}"><span class="toast-msg">${esc(message)}</span>${actions.map((a, i) => `<button type="button" class="toast-action" data-i="${i}">${esc(a.label)}</button>`).join('')}</div>`;
   const card = region.firstElementChild;
   const close = () => {
     clearTimeout(toastTimer);
     if (region.firstElementChild === card) region.innerHTML = '';
   };
-  if (action) {
-    card.querySelector('.toast-action').addEventListener('click', () => { close(); onAction?.(); });
+  if (actions.length) {
+    card.querySelectorAll('.toast-action').forEach((b) => b.addEventListener('click', () => { close(); actions[Number(b.dataset.i)].onAction?.(); }));
     // Don't let the action vanish while someone is reaching for it.
     const pause = () => { clearTimeout(toastTimer); toastLeft = Math.max(1500, toastLeft - (Date.now() - toastStarted)); };
     const resume = () => { clearTimeout(toastTimer); toastStarted = Date.now(); toastTimer = setTimeout(close, toastLeft); };
@@ -58,6 +61,14 @@ export function closeToast() {
 /* ---------------- Confirm and prompt sheets ---------------- */
 
 let sheetSeq = 0;
+
+/**
+ * Open a sheet (a modal <dialog>) built by inner(id); the sheet's title should carry id + '-title'.
+ * Esc, a backdrop tap or a [data-cancel] button close it with returnValue 'cancel'. Focus goes to
+ * `focus` and returns to what had it when the sheet closes. Used by the sheets below and by
+ * feature sheets (e.g. js/reminders.js).
+ */
+export function openSheet(inner, opts) { return openSheetDialog(inner, opts); }
 
 function openSheetDialog(inner, { focus, onClose }) {
   const prev = document.activeElement;

@@ -88,10 +88,21 @@ export function parseEnex(xmlText) {
     const root = doc.querySelector('en-note') || doc.body;
 
     // Checkboxes → checklist items
+    // Newer Evernote writes checklists as <ul style="--en-todo:true"><li style="--en-checked:true">.
+    root.querySelectorAll('ul[style*="--en-todo:true" i], ul[style*="--en-todo: true" i]').forEach((ul) => {
+      ul.classList.add('checklist');
+      for (const li of ul.children) if (/--en-checked:\s*true/i.test(li.getAttribute('style') || '')) li.setAttribute('data-checked', 'true');
+    });
     root.querySelectorAll('en-todo').forEach((todo) => {
       const checked = todo.getAttribute('checked') === 'true';
       const block = todo.parentElement;
-      if (block && block !== root && /^(DIV|P)$/.test(block.tagName)) {
+      const item = block?.tagName === 'LI' ? block : block?.parentElement?.tagName === 'LI' && /^(DIV|P)$/.test(block.tagName) ? block.parentElement : null;
+      if (item && item.parentElement?.tagName === 'UL') {
+        // Already a list item (<li><div><en-todo/>…</div></li>): make its list a checklist.
+        item.parentElement.classList.add('checklist');
+        if (checked) item.setAttribute('data-checked', 'true');
+        todo.remove();
+      } else if (block && block !== root && /^(DIV|P)$/.test(block.tagName)) {
         const li = doc.createElement('li');
         if (checked) li.setAttribute('data-checked', 'true');
         todo.remove();

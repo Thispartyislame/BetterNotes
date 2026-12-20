@@ -41,6 +41,7 @@
       <nav class="nav" aria-label="Notes">
         <button class="nav-item" data-view="all"><span class="nav-label"><span data-icon="notes" data-icon-size="18"></span>All notes</span><span class="count"></span></button>
         <button class="nav-item" data-view="pinned"><span class="nav-label"><span data-icon="pin" data-icon-size="18"></span>Pinned</span><span class="count"></span></button>
+        <button class="nav-item" data-view="reminders"><span class="nav-label"><span data-icon="bell" data-icon-size="18"></span>Reminders</span><span class="count"></span></button>
       </nav>
       <div class="section-head"><h2 id="nbHead">Notebooks</h2><button id="addNotebookBtn" class="icon-btn" title="New notebook" aria-label="New notebook"><span data-icon="plus" data-icon-size="16"></span></button></div>
       <ul id="notebookList" class="side-list" aria-labelledby="nbHead"></ul>
@@ -113,6 +114,7 @@
         <label class="nb-select"><span data-icon="notebook" data-icon-size="18"></span><select id="notebookSelect" title="Move to notebook" aria-label="Notebook"></select></label>
         <span id="saveStatus" class="save-status" role="status" aria-live="polite"></span>
         <span class="spacer"></span>
+        <button id="remindBtn" class="icon-btn" title="Remind me" aria-label="Remind me" aria-haspopup="dialog"><span data-icon="bell"></span></button>
         <button id="pinBtn" class="icon-btn" title="Pin note" aria-label="Pin note" aria-pressed="false"><span data-icon="pin"></span></button>
         <div class="menu-wrap">
           <button id="moreBtn" class="icon-btn" title="More actions" aria-label="More actions" aria-haspopup="menu" aria-expanded="false"><span data-icon="more"></span></button>
@@ -130,9 +132,9 @@
           <button data-cmd="bold" title="Bold (Ctrl+B)" aria-label="Bold"><span data-icon="bold" data-icon-size="18"></span></button>
           <button data-cmd="italic" title="Italic (Ctrl+I)" aria-label="Italic"><span data-icon="italic" data-icon-size="18"></span></button>
           <span class="sep" aria-hidden="true"></span>
-          <button data-action="checklist" title="Checklist" aria-label="Checklist"><span data-icon="checklist" data-icon-size="18"></span></button>
-          <button data-cmd="insertUnorderedList" title="Bulleted list" aria-label="Bulleted list"><span data-icon="list-bullet" data-icon-size="18"></span></button>
-          <button data-cmd="insertOrderedList" class="tb-desk" title="Numbered list" aria-label="Numbered list"><span data-icon="list-numbered" data-icon-size="18"></span></button>
+          <button data-action="checklist" title="Checklist (Ctrl+Shift+9, tick with Ctrl+Enter)" aria-label="Checklist"><span data-icon="checklist" data-icon-size="18"></span></button>
+          <button data-cmd="insertUnorderedList" title="Bulleted list (Ctrl+Shift+8)" aria-label="Bulleted list"><span data-icon="list-bullet" data-icon-size="18"></span></button>
+          <button data-cmd="insertOrderedList" class="tb-desk" title="Numbered list (Ctrl+Shift+7)" aria-label="Numbered list"><span data-icon="list-numbered" data-icon-size="18"></span></button>
           <span class="sep" aria-hidden="true"></span>
           <button data-action="link" class="tb-desk" title="Insert link" aria-label="Insert link"><span data-icon="link" data-icon-size="18"></span></button>
           <button data-menu-open="insert" class="tb-menu" title="Insert" aria-label="Insert" aria-haspopup="menu" aria-expanded="false"><span data-icon="plus" data-icon-size="18"></span><span class="tb-menu-label">Insert</span></button>
@@ -142,6 +144,7 @@
       <div id="editorScroll" class="editor-scroll">
         <input id="titleInput" class="title-input" placeholder="Title" aria-label="Note title" autocomplete="off">
         <div id="tagBar" class="tag-bar">
+          <button id="reminderChip" class="rem-chip" type="button" aria-haspopup="dialog" hidden></button>
           <span id="tagChips"></span>
           <span class="tag-add"><span data-icon="tag" data-icon-size="16"></span><input id="tagInput" list="tagSuggestions" placeholder="Add tag" aria-label="Add a tag" autocomplete="off"></span>
         </div>

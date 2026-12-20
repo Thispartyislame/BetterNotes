@@ -209,7 +209,7 @@ On iPhone: **Settings → Wi-Fi → (i) → Configure DNS → Manual**.
 
 Plain `http://` works for notes, workouts and audiobooks at home. HTTPS adds:
 - installing BetterNotes to your phone's Home Screen with offline mode
-- Apple Watch timer alerts
+- Apple Watch timer alerts and note reminders (see "Note reminders" below)
 - access from the gym or work without opening ports on your router
 
 On the Pi:
@@ -231,6 +231,16 @@ tailscale serve status            # shows your address, e.g. https://pi.tail1234
 Install the Tailscale app on your phone and laptop, sign in with the same account, and open that
 `https://` address. On iPhone, tap **Share → Add to Home Screen** so it works like an app.
 
+**Apple Watch alerts:** open the app from the Home Screen, go to the **Timer** tab and tap **Turn on alerts**
+(iOS 16.4 or later). Do this once on each device that should get alerts.
+
+**Note reminders:** open a note, tap the **bell** (or **⋯ → Remind me…**) and pick a time.
+- The reminder reaches only devices where alerts are on (Timer tab **Turn on alerts**, or the button in the
+  reminder sheet). On iPhone that needs the Home Screen app and iOS 16.4 or later.
+- The Pi sends reminders, so it must be running at the reminder time. If it was off, reminders up to 24 hours
+  late are still sent when it comes back on.
+- Moving a note to the trash stops its reminder. **☰ → Reminders** lists all of them.
+
 **Optional: ad blocking away from home too.** Run `tailscale ip -4` on the Pi to get its 100.x.y.z address.
 In the Tailscale admin console go to **DNS → Nameservers → Add nameserver → Custom**, enter that address,
 and turn on **Override local DNS**. Your phone then uses Pi-hole whenever Tailscale is connected.
@@ -250,11 +260,21 @@ sudo apt update && sudo apt full-upgrade -y
 
 **Nightly BetterNotes backup:**
 ```bash
-crontab -e
-# add this line:
-0 3 * * * cd /home/<your-username>/BetterNotes && ./scripts/backup.sh >> backups/backup.log 2>&1
+cd ~/BetterNotes && ./scripts/install-backup-cron.sh
 ```
-Now and then, copy the files in `~/BetterNotes/backups/` off the Pi.
+You should see `Nightly backup is set up` and `All good`. Every night at 03:00 the Pi saves your notes, workouts and
+listening positions to `~/BetterNotes/backups/` (the newest 7 are kept; set `BN_BACKUP_KEEP` in `.env` for more).
+It's safe to run again, and it replaces a backup line you added earlier with `crontab -e`, so backups don't run twice.
+Audiobooks are not in the backup; they're on the stick.
+
+**Copy backups off the Pi:** backups on the SD card are lost if the card fails. Have your Windows PC fetch one every day:
+follow **"10. Back up to your PC"** in [PI-QUICKSTART.md](PI-QUICKSTART.md#10-back-up-to-your-pc). It's three commands,
+and it also shows how to restore from a PC copy.
+
+**Restore a backup:** close BetterNotes on your other devices, then `cd ~/BetterNotes && ./scripts/restore.sh backups/<file>.tar.gz`.
+It first saves the current data as `backups/before-restore-<date>.tar.gz` (restore that file to undo; delete it
+yourself when you're happy), then makes the Pi's data exactly the backup. Devices keep their own copy: when they next
+sync, any edit they hold that's newer than the backup is sent back to the Pi (last edit wins).
 
 **Pi-hole backup:** in the admin page, **Settings → Teleporter → Export** saves your block lists and settings to a file.
 

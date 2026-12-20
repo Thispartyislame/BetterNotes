@@ -147,16 +147,32 @@ How it behaves:
 
 Android phones and desktop Chrome/Edge/Firefox support the same alerts (no Home Screen step needed).
 
+**Note reminders** use the same push alerts as the timer. Open a note, tap the **bell** (or **⋯ → Remind me…**)
+and pick a time. A reminder reaches only devices where alerts are on (**Timer → Turn on alerts**, or the button in
+the reminder sheet); on iPhone that needs the Home Screen app and iOS 16.4+. The Pi sends them, so it has to be
+running at reminder time; if it was off, reminders up to 24 h late are still sent when it comes back. Trashing a
+note stops its reminder, and **☰ → Reminders** lists them all.
+
 ## Phase 5: Backups and updates
 
 **Nightly backup of the server data:**
 ```bash
-crontab -e
-# add:
-0 3 * * * cd /home/<user>/BetterNotes && ./scripts/backup.sh >> backups/backup.log 2>&1
+cd ~/BetterNotes && ./scripts/install-backup-cron.sh
 ```
-Backups land in `BetterNotes/backups/` (the last 14 are kept). Copy them off the Pi now and then,
-for example to a USB drive or another computer. Restore with `./scripts/restore.sh backups/<file>.tar.gz`.
+This adds a 03:00 cron job for `scripts/backup.sh` (replacing a hand-made one, so it never runs twice) and runs one
+backup right away. Backups land in `BetterNotes/backups/`, the newest 7 are kept (`BN_BACKUP_KEEP` in `.env` changes
+that), and `backups/latest.tar.gz` + `latest.sha256` always point at the newest one. Output goes to `backups/backup.log`.
+Restore with `./scripts/restore.sh backups/<file>.tar.gz`. It first saves the current data as
+`backups/before-restore-<date>.tar.gz` (kept until you delete it; restore that file to undo), then makes the Pi's data
+exactly the backup. Devices keep their own copy and push back any edit newer than the backup when they next sync
+(last edit wins), so close the app on other devices before restoring.
+
+**Off-Pi copies (recommended):** the SD card is a single point of failure, so a Windows PC pulls
+`latest.tar.gz` every day over SSH (through Tailscale, or the home network as a fallback), checks its SHA-256
+and keeps the newest 30. Scripts: `scripts/windows/setup-backup.ps1` (one-time: SSH key, daily Task Scheduler job,
+no admin rights) and `scripts/windows/pull-backup.ps1` (the daily copy). Steps: [PI-QUICKSTART.md, step 10](PI-QUICKSTART.md#10-back-up-to-your-pc).
+The PC pulls from the Pi, so nothing on the Pi is opened to the internet and the PC can be off at night.
+What's backed up: notes (including reminders), workouts, listening positions and push keys. Not the audiobooks.
 
 You can also download a full JSON backup from inside the app (**⬇ Backup**), which you can import on any device.
 
@@ -207,7 +223,7 @@ copy for your own apps: static files + JSON-file storage + sync + push.
 | 1–2 | Pi + Docker + BetterNotes with sync | ✅ ready |
 | 3 | HTTPS / remote access via Tailscale | ✅ documented |
 | 4 | iPhone Home Screen app + Apple Watch timer alerts (Web Push) | ✅ ready |
-| 5 | Automated backups | ✅ scripts included |
+| 5 | Automated backups: nightly on the Pi + daily copy to a Windows PC | ✅ scripts included |
 | Next | Native watchOS timer app (SwiftUI) that talks to the Pi | needs a Mac with Xcode; a free Apple ID works but re-signing is needed every 7 days ($99/yr developer account avoids this) |
 | Next | Workout charts (progress per exercise), body-weight log | planned |
 | Next | More services on the same Pi (see Phase 6) | your call |

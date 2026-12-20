@@ -8,10 +8,15 @@ import { parseEnex } from './enex.js';
 import { icon, hydrateIcons } from './icons.js';
 import { toast, closeToast, confirmSheet, promptSheet, popMenu, initChrome } from './ui.js';
 import { initPages } from './pages.js';
+import { validReminder, isActive, isOverdue, describe as describeReminder, fmtWhen, reminderSheet, createReminderClock, closeReminderNotification } from './reminders.js';
+import { createHistory } from './undo.js';
+import { toggleList, kindAtSelection, enterOnEmptyItem, untickEmptyAfterEnter, checklistShortcut, toggleCheckedInSelection, boxAt, setChecked } from './lists.js';
 
 const $ = (s) => document.querySelector(s);
 const app = $('#app');
 const editor = $('#editor');
+// The editor's own undo/redo (js/undo.js): script changes call editHistory.checkpoint() first.
+const editHistory = createHistory(editor, { onChange: () => { rememberSelection(); scheduleSave(); updateToolbarState(); } });
 const titleInput = $('#titleInput');
 
 const MAX_ATTACHMENT = 25 * 1024 * 1024;
@@ -273,8 +278,10 @@ async function writeNote(id, fn) {
 /** The same field was changed here and on another device: theirs is kept as a separate note. */
 function conflictingCopy(theirs) {
   const now = Date.now();
+  // The copy has no reminder: the original keeps it, and the server would push both.
+  const { reminder, ...rest } = theirs;
   return {
-    ...theirs,
+    ...rest,
     id: uid(),
     title: `${theirs.title || 'Untitled'} (conflicting copy from ${fmtFull(theirs.updatedAt || now)})`,
     tags: [...theirs.tags],
@@ -342,7 +349,11 @@ function renderSidebarRows() {
     if (v.type === t) btn.setAttribute('aria-current', 'true');
     else btn.removeAttribute('aria-current');
     btn.querySelector('.count').textContent =
-      t === 'all' ? live.length : t === 'pinned' ? live.filter((n) => n.pinned).length : state.notes.length - live.length || '';
+      t === 'all' ? live.length
+        : t === 'pinned' ? live.filter((n) => n.pinned).length
+        : t === 'reminders' ? live.filter(isActive).length || ''
+        : state.notes.length - live.length || '';
+    if (t === 'reminders') btn.classList.toggle('has-overdue', live.some((n) => isOverdue(n)));
   });
 
   const nbs = [...state.notebooks].sort((a, b) => a.name.localeCompare(b.name));
@@ -389,6 +400,7 @@ function visibleNotes() {
   const v = state.view;
   let list = state.notes.filter((n) => (v.type === 'trash' ? n.trashed : !n.trashed));
   if (v.type === 'pinned') list = list.filter((n) => n.pinned);
+  if (v.type === 'reminders') list = list.filter(isActive);
   if (v.type === 'notebook') list = list.filter((n) => n.notebookId === v.id);
   if (v.type === 'tag') list = list.filter((n) => n.tags.includes(v.tag));
   const { words, tags } = parseSearch(state.search);
@@ -400,6 +412,8 @@ function visibleNotes() {
       return words.every((w) => hay.includes(w));
     });
   }
+  // Reminders read as an agenda: overdue first, then the next one due.
+  if (v.type === 'reminders') return list.sort((a, b) => a.reminder.at - b.reminder.at);
   const sort = sorters[state.sort] || sorters.updated;
   return list.sort((a, b) => (v.type !== 'trash' && Number(b.pinned) - Number(a.pinned)) || sort(a, b));
 }
@@ -407,6 +421,7 @@ function visibleNotes() {
 function viewTitle() {
   const v = state.view;
   if (v.type === 'pinned') return 'Pinned';
+  if (v.type === 'reminders') return 'Reminders';
   if (v.type === 'trash') return 'Trash';
   if (v.type === 'notebook') return notebookName(v.id);
   if (v.type === 'tag') return `# ${v.tag}`;
@@ -418,8 +433,10 @@ function renderList() {
   $('#listTitle').textContent = viewTitle();
   $('#listCount').textContent = plural(list.length, 'note');
   $('#emptyTrashBtn').hidden = state.view.type !== 'trash' || !list.length;
+  $('#sortSelect').hidden = state.view.type === 'reminders'; // always by time
   const { words } = parseSearch(state.search);
   const showNb = state.view.type !== 'notebook' && state.notebooks.length > 1;
+  const now = Date.now();
   $('#noteList').innerHTML = list.length
     ? list
         .map((n) => {
@@ -428,14 +445,27 @@ function renderList() {
           return `<li><button class="note-link${on ? ' active' : ''}" data-id="${esc(n.id)}"${on ? ' aria-current="true"' : ''}>
             <span class="note-title">${n.pinned && !n.trashed ? icon('pin', { size: 15, cls: 'pin-ico', label: 'Pinned' }) : ''}<span>${highlight(n.title || 'Untitled', words)}</span></span>
             <span class="note-snippet">${highlight(snippet, words) || '&nbsp;'}</span>
-            <span class="note-meta"><span>${fmtDate(n.updatedAt)}</span>${showNb ? `<span class="note-nb">${icon('notebook', { size: 14 })}${esc(notebookName(n.notebookId))}</span>` : ''}${n.tags
+            <span class="note-meta">${isActive(n) ? remMeta(n, now) : ''}<span>${fmtDate(n.updatedAt)}</span>${showNb ? `<span class="note-nb">${icon('notebook', { size: 14 })}${esc(notebookName(n.notebookId))}</span>` : ''}${n.tags
               .slice(0, 3)
               .map((t) => `<span class="tag-pill">${esc(t)}</span>`)
               .join('')}</span>
           </button></li>`;
         })
         .join('')
-    : `<li class="empty">${state.search ? 'No notes match your search.' : state.view.type === 'trash' ? 'Trash is empty.' : 'No notes here yet.'}</li>`;
+    : `<li class="empty">${state.search ? 'No notes match your search.' : emptyText[state.view.type] || 'No notes here yet.'}</li>`;
+  reminderClock?.arm();
+}
+
+const emptyText = {
+  trash: 'Trash is empty.',
+  reminders: 'No reminders. To add one, open a note and tap the bell.',
+};
+
+/** A note row's reminder: bell and when, "Overdue" in the warning colour once it has passed. */
+function remMeta(n, now) {
+  const over = n.reminder.at <= now;
+  const text = over ? `Overdue · ${fmtWhen(n.reminder.at, now)}` : fmtWhen(n.reminder.at, now);
+  return `<span class="rem-meta${over ? ' overdue' : ''}">${icon('bell', { size: 13 })}<span class="visually-hidden">Reminder: </span>${esc(text)}</span>`;
 }
 
 function renderEditorChrome(n) {
@@ -443,10 +473,28 @@ function renderEditorChrome(n) {
   $('#pinBtn').classList.toggle('on', !!n.pinned);
   $('#pinBtn').title = n.pinned ? 'Unpin note' : 'Pin note';
   $('#pinBtn').setAttribute('aria-pressed', String(!!n.pinned));
+  renderReminderChip(n);
   $('#tagChips').innerHTML = n.tags
     .map((t) => `<span class="chip">${esc(t)}${n.trashed ? '' : `<button data-remove-tag="${esc(t)}" title="Remove tag" aria-label="${esc(`Remove tag ${t}`)}">${icon('close', { size: 14 })}</button>`}</span>`)
     .join('');
   renderMeta(n);
+}
+
+/** The reminder under the title (and the bell in the header): opens the Remind me sheet. */
+function renderReminderChip(n) {
+  const chip = $('#reminderChip');
+  const r = n.trashed ? null : validReminder(n.reminder);
+  const bell = $('#remindBtn');
+  bell.classList.toggle('on', isActive(n));
+  bell.title = r ? `Reminder: ${describeReminder(r)}` : 'Remind me';
+  bell.setAttribute('aria-label', r ? `Reminder: ${describeReminder(r)}. Change reminder` : 'Remind me');
+  chip.hidden = !r;
+  if (!r) return;
+  const st = r.done ? 'done' : r.at <= Date.now() ? 'overdue' : 'upcoming';
+  chip.dataset.state = st;
+  const when = fmtWhen(r.at);
+  chip.innerHTML = `${icon(r.done ? 'check' : 'bell', { size: 15 })}${st === 'overdue' ? '<span class="rem-chip-state">Overdue</span>' : ''}${st === 'done' ? '<span class="rem-chip-state">Done</span>' : ''}<span class="rem-chip-when">${esc(when)}</span>`;
+  chip.setAttribute('aria-label', `Reminder: ${describeReminder(r)}. Change reminder`);
 }
 
 function renderMeta(n) {
@@ -494,6 +542,7 @@ function openNote(id) {
   $('#editorWrap').hidden = false;
   titleInput.value = n.title;
   editor.innerHTML = n.content || '';
+  editHistory.reset();
   const ro = !!n.trashed;
   editor.contentEditable = String(!ro);
   titleInput.readOnly = ro;
@@ -501,6 +550,7 @@ function openNote(id) {
   $('#toolbar').classList.toggle('disabled', ro);
   $('#trashBanner').hidden = !ro;
   $('#pinBtn').hidden = ro;
+  $('#remindBtn').hidden = ro;
   $('#moreBtn').hidden = ro;
   $('#notebookSelect').disabled = ro;
   // What's on screen is already stored on this device; say so, and where it's synced.
@@ -542,7 +592,7 @@ function newNote(extra = {}) {
     updatedAt: now,
     ...extra,
   };
-  if (v.type === 'trash' || v.type === 'pinned') state.view = { type: 'all' };
+  if (v.type === 'trash' || v.type === 'pinned' || v.type === 'reminders') state.view = { type: 'all' };
   state.search = '';
   $('#search').value = '';
   // Open synchronously so nothing typed in the meantime lands in the previous note.
@@ -560,7 +610,9 @@ async function trashNote(n) {
   if (!n) return;
   await flushSave();
   const wasPinned = n.pinned;
-  await patchNote(n, () => ({ trashed: true, pinned: false }));
+  // A note in the trash shouldn't still remind you (the server would push it): mark it done.
+  const wasReminder = validReminder(n.reminder);
+  await patchNote(n, (l) => ({ trashed: true, pinned: false, ...stopReminder(l) }));
   closeEditor();
   undoToast = toast('Moved to trash', {
     action: 'Undo',
@@ -568,11 +620,23 @@ async function trashNote(n) {
       // Deleted for good in the meantime (Empty trash, another device): nothing to bring back.
       const back = state.notes.find((x) => x.id === n.id); // a sync may have swapped the object
       if (!back || !back.trashed) return;
-      await patchNote(back, (l) => ({ trashed: false, pinned: wasPinned, notebookId: validNotebook(l.notebookId) }));
+      await patchNote(back, (l) => ({
+        trashed: false,
+        pinned: wasPinned,
+        notebookId: validNotebook(l.notebookId),
+        // Undo also undoes "done", unless the reminder was changed elsewhere meanwhile.
+        ...(wasReminder && !wasReminder.done && validReminder(l.reminder)?.at === wasReminder.at ? { reminder: wasReminder } : {}),
+      }));
       openNote(back.id);
       toast('Note restored');
     },
   });
+}
+
+/** Fields that finish an active reminder (for a note going to the trash), or none. */
+function stopReminder(n) {
+  const r = validReminder(n.reminder);
+  return r && !r.done ? { reminder: { at: r.at, done: true } } : {};
 }
 
 const validNotebook = (id) => (state.notebooks.some((b) => b.id === id) ? id : defaultNotebookId());
@@ -649,7 +713,7 @@ async function deleteNotebook(id) {
   });
   if (!ok) return;
   await flushSave();
-  notes.forEach((n) => { n.trashed = true; n.pinned = false; n.updatedAt = Date.now(); });
+  notes.forEach((n) => { Object.assign(n, stopReminder(n)); n.trashed = true; n.pinned = false; n.updatedAt = Date.now(); });
   await db.save('notes', notes);
   state.notebooks = state.notebooks.filter((b) => b.id !== id);
   await db.remove('notebooks', id);
@@ -769,6 +833,8 @@ function keepCaret(fn) {
 
 function exec(cmd, val = null) {
   restoreSelection();
+  if (cmd === 'undo' || cmd === 'redo') { editHistory[cmd](); return; }
+  editHistory.checkpoint();
   keepCaret(() => document.execCommand(cmd, false, val));
   scheduleSave();
   updateToolbarState();
@@ -776,6 +842,7 @@ function exec(cmd, val = null) {
 
 function insertHTML(html) {
   restoreSelection();
+  editHistory.checkpoint();
   document.execCommand('insertHTML', false, html);
   rememberSelection();
   scheduleSave();
@@ -784,24 +851,21 @@ function insertHTML(html) {
 function toggleBlock(tag) {
   restoreSelection();
   const cur = (document.queryCommandValue('formatBlock') || '').toLowerCase();
+  editHistory.checkpoint();
   keepCaret(() => document.execCommand('formatBlock', false, cur === tag && tag !== 'p' ? '<p>' : `<${tag}>`));
   scheduleSave();
   updateToolbarState();
 }
 
-function toggleChecklist() {
+/** Bulleted ('ul'), numbered ('ol') or checklist ('check') on the selected lines only (js/lists.js). */
+function applyList(kind) {
   restoreSelection();
-  let ul = closestFromSelection('ul');
-  if (ul && ul.classList.contains('checklist')) {
-    keepCaret(() => document.execCommand('insertUnorderedList'));
-  } else {
-    if (!ul) {
-      keepCaret(() => document.execCommand('insertUnorderedList'));
-      ul = closestFromSelection('ul');
-    }
-    ul?.classList.add('checklist');
+  editHistory.checkpoint();
+  if (toggleList(editor, kind)) {
+    rememberSelection();
+    scheduleSave();
   }
-  scheduleSave();
+  updateToolbarState();
 }
 
 async function insertFiles(files) {
@@ -820,21 +884,25 @@ async function insertFiles(files) {
 }
 
 function updateToolbarState() {
-  const map = { bold: 'bold', italic: 'italic', underline: 'underline', strikeThrough: 'strikeThrough', insertUnorderedList: 'insertUnorderedList', insertOrderedList: 'insertOrderedList' };
+  const map = { bold: 'bold', italic: 'italic', underline: 'underline', strikeThrough: 'strikeThrough' };
   for (const [cmd, q] of Object.entries(map)) {
     const b = document.querySelector(`#toolbar [data-cmd="${cmd}"]`);
     let on = false;
     try { on = document.queryCommandState(q); } catch { /* ignore */ }
-    if (cmd === 'insertUnorderedList' && closestFromSelection('ul.checklist')) on = false;
     b?.classList.toggle('active', on);
   }
+  const kind = kindAtSelection(editor);
+  document.querySelector('#toolbar [data-cmd="insertUnorderedList"]')?.classList.toggle('active', kind === 'ul');
+  document.querySelector('#toolbar [data-cmd="insertOrderedList"]')?.classList.toggle('active', kind === 'ol');
   const block = currentBlock();
   const style = BLOCKS.find((b) => b.tag === block) || BLOCKS[0];
   const styleBtn = $('#toolbar .tb-style');
   styleBtn.classList.toggle('active', style.tag !== 'p');
   if ($('#tbStyleLabel').textContent !== style.short) $('#tbStyleLabel').textContent = style.short;
   styleBtn.setAttribute('aria-label', `Text style: ${style.label}`);
-  document.querySelector('#toolbar [data-action="checklist"]').classList.toggle('active', !!closestFromSelection('ul.checklist'));
+  const check = document.querySelector('#toolbar [data-action="checklist"]');
+  check.classList.toggle('active', kind === 'check');
+  check.setAttribute('aria-pressed', String(kind === 'check'));
   document.querySelectorAll('#toolbar [data-cmd]').forEach((b) => b.setAttribute('aria-pressed', String(b.classList.contains('active'))));
 }
 
@@ -889,13 +957,18 @@ function toolbarMenu(kind) {
   ];
 }
 
+const LIST_CMDS = { insertUnorderedList: 'ul', insertOrderedList: 'ol' };
+const LIST_KEYS = { Digit7: 'ol', Digit8: 'ul', Digit9: 'check' };
+
 async function runTool({ cmd, block, action }) {
+  if (LIST_CMDS[cmd]) return applyList(LIST_CMDS[cmd]);
   if (cmd) return exec(cmd);
   if (block) return toggleBlock(block);
   switch (action) {
-    case 'checklist': return toggleChecklist();
+    case 'checklist': return applyList('check');
     case 'highlight': {
       restoreSelection();
+      editHistory.checkpoint();
       document.execCommand('styleWithCSS', false, true);
       document.execCommand('hiliteColor', false, '#fff1a8');
       document.execCommand('styleWithCSS', false, false);
@@ -986,7 +1059,7 @@ function exportNoteHTML(n) {
 <style>body{font:16px/1.6 system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 16px;color:#1e2422}img{max-width:100%}
 blockquote{border-left:3px solid #1d7a4f;margin:0;padding:2px 14px;color:#666}pre{background:#f3f3f3;padding:12px;border-radius:6px;white-space:pre-wrap}
 table{border-collapse:collapse}td,th{border:1px solid #ddd;padding:6px}ul.checklist{list-style:none;padding-left:4px}
-ul.checklist li::before{content:"☐ "}ul.checklist li[data-checked]::before{content:"☑ "}ul.checklist li[data-checked]{color:#888;text-decoration:line-through}
+ul.checklist>li::before{content:"☐ "}ul.checklist>li[data-checked]::before{content:"☑ "}ul.checklist>li[data-checked]{color:#888;text-decoration:line-through}
 a.attachment{display:inline-block;border:1px solid #ddd;border-radius:8px;padding:6px 12px;text-decoration:none}</style></head>
 <body><h1>${esc(n.title || 'Untitled')}</h1>${n.tags.length ? `<p style="color:#888">${n.tags.map((t) => `#${esc(t)}`).join(' ')}</p>` : ''}${n.content}</body></html>`;
   download(`${safeFileName(n.title)}.html`, html, 'text/html');
@@ -1015,6 +1088,7 @@ function normalizeNote(raw, fallbackNb) {
     trashed: !!raw.trashed,
     createdAt: Number(raw.createdAt) || Date.now(),
     updatedAt: Number(raw.updatedAt) || Date.now(),
+    ...(validReminder(raw.reminder) ? { reminder: validReminder(raw.reminder) } : {}),
   };
 }
 
@@ -1200,11 +1274,13 @@ function bindEvents() {
     if (act === 'export-md') download(`${safeFileName(n.title)}.md`, noteToMarkdown(n), 'text/markdown');
     if (act === 'print') window.print();
     if (act === 'duplicate') {
-      const { id, createdAt, updatedAt, ...rest } = n;
+      const { id, createdAt, updatedAt, reminder, ...rest } = n;
       newNote({ ...rest, tags: [...n.tags], title: `${n.title || 'Untitled'} (copy)`, pinned: false });
     }
   };
   $('#moreBtn').addEventListener('click', (e) => popMenu(e.currentTarget, [
+    { label: validReminder(current()?.reminder) ? 'Reminder…' : 'Remind me…', icon: 'bell', onSelect: () => editReminder() },
+    'sep',
     { label: 'Duplicate', icon: 'notes', onSelect: () => noteAction('duplicate') },
     { label: 'Export as HTML', icon: 'download', onSelect: () => noteAction('export-html') },
     { label: 'Export as Markdown', icon: 'download', onSelect: () => noteAction('export-md') },
@@ -1212,6 +1288,9 @@ function bindEvents() {
     'sep',
     { label: 'Move to trash', icon: 'trash', danger: true, onSelect: () => noteAction('trash') },
   ], { label: 'Note actions' }));
+
+  $('#remindBtn').addEventListener('click', () => editReminder());
+  $('#reminderChip').addEventListener('click', () => editReminder());
 
   $('#restoreBtn').addEventListener('click', () => current() && restoreNote(current()));
   $('#deleteForeverBtn').addEventListener('click', () => current() && deleteForever(current()));
@@ -1269,11 +1348,18 @@ function bindEvents() {
   $('#attachInput').addEventListener('change', async (e) => { await insertFiles([...e.target.files]); e.target.value = ''; });
 
   // Editor
-  editor.addEventListener('input', (e) => {
-    if (e.inputType === 'insertParagraph') {
-      const li = closestFromSelection('ul.checklist li');
-      if (li && li.hasAttribute('data-checked') && !li.textContent.trim()) li.removeAttribute('data-checked');
+  // Enter on an empty list item leaves the list (every browser alike); Enter on a checklist item
+  // starts a new unticked one; "[ ] " at the start of a line makes a checklist item.
+  editor.addEventListener('beforeinput', (e) => {
+    if (e.inputType === 'insertParagraph' && !e.isComposing && enterOnEmptyItem(editor)) {
+      e.preventDefault();
+      scheduleSave();
+      updateToolbarState();
     }
+  });
+  editor.addEventListener('input', (e) => {
+    if (e.inputType === 'insertParagraph') untickEmptyAfterEnter(editor);
+    else if (e.inputType === 'insertText' && /^[ \u00a0]$/.test(e.data || '') && checklistShortcut(editor, editHistory.checkpoint)) updateToolbarState();
     scheduleSave();
   });
   document.addEventListener('selectionchange', () => {
@@ -1281,16 +1367,6 @@ function bindEvents() {
   });
   editor.addEventListener('click', (e) => {
     const n = current();
-    const li = e.target.closest('ul.checklist > li');
-    if (li && e.target === li && n && !n.trashed) {
-      const r = li.getBoundingClientRect();
-      if (e.clientX - r.left < 26) {
-        e.preventDefault();
-        li.toggleAttribute('data-checked');
-        scheduleSave();
-        return;
-      }
-    }
     const a = e.target.closest('a');
     if (a && editor.contains(a)) {
       if (a.classList.contains('attachment')) {
@@ -1307,6 +1383,49 @@ function bindEvents() {
       }
     }
   });
+  // Ticking a checklist box: each box has a 44px hit area (reaching into the margin), see boxAt.
+  // A tap ticks without moving the caret, raising the keyboard or scrolling: touchend is
+  // cancelled, so no click, focus or caret placement follows. A mouse click keeps the caret too.
+  const scroller = $('#editorScroll');
+  const canTick = () => { const n = current(); return !!n && !n.trashed && editor.isContentEditable; };
+  const tick = (li) => { editHistory.checkpoint(); setChecked(li, !li.hasAttribute('data-checked')); scheduleSave(); };
+  let touchTick = null;
+  scroller.addEventListener('touchstart', (e) => {
+    touchTick = null;
+    if (e.touches.length !== 1 || !canTick()) return;
+    const t = e.touches[0];
+    const li = boxAt(editor, t.clientX, t.clientY);
+    if (li) touchTick = { li, x: t.clientX, y: t.clientY, at: Date.now() };
+  }, { passive: true });
+  scroller.addEventListener('touchmove', (e) => {
+    const t = e.touches[0];
+    if (touchTick && t && Math.hypot(t.clientX - touchTick.x, t.clientY - touchTick.y) > 10) touchTick = null;
+  }, { passive: true });
+  scroller.addEventListener('touchcancel', () => { touchTick = null; });
+  scroller.addEventListener('touchend', (e) => {
+    const tt = touchTick;
+    touchTick = null;
+    if (!tt || e.touches.length || Date.now() - tt.at > 700 || !tt.li.isConnected) return;
+    e.preventDefault();
+    tick(tt.li);
+  });
+  let mouseTick = null;
+  scroller.addEventListener('mousedown', (e) => {
+    mouseTick = null;
+    if (e.button !== 0 || !canTick()) return;
+    const li = boxAt(editor, e.clientX, e.clientY);
+    if (!li) return;
+    e.preventDefault();
+    mouseTick = li;
+  });
+  scroller.addEventListener('click', (e) => {
+    const li = mouseTick;
+    mouseTick = null;
+    if (!li || boxAt(editor, e.clientX, e.clientY) !== li) return;
+    e.preventDefault();
+    e.stopPropagation();
+    tick(li);
+  }, true);
   editor.addEventListener('mouseover', (e) => {
     const a = e.target.closest('a:not(.attachment)');
     if (a && !a.title) a.title = `${a.href}\nCtrl/⌘ + click to open`;
@@ -1330,9 +1449,17 @@ function bindEvents() {
   editor.addEventListener('keydown', (e) => {
     // Tab indents and Shift+Tab outdents only inside a list. Anywhere else they move focus like
     // everywhere on the page, so the editor is never a keyboard trap.
+    const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
     if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey && closestFromSelection('li')) {
       e.preventDefault();
       exec(e.shiftKey ? 'outdent' : 'indent');
+    } else if (mod && !e.shiftKey && e.key === 'Enter') {
+      // Ctrl/⌘+Enter ticks or unticks the checklist items at the caret or in the selection.
+      if (toggleCheckedInSelection(editor, editHistory.checkpoint)) { e.preventDefault(); scheduleSave(); }
+    } else if (mod && e.shiftKey && LIST_KEYS[e.code]) {
+      // Ctrl/⌘+Shift+7, 8, 9: numbered, bulleted, checklist (as in Google Docs).
+      e.preventDefault();
+      applyList(LIST_KEYS[e.code]);
     } else if (e.key === 'Escape') {
       // Esc leaves the writing area: to the formatting toolbar, or the note list when it's hidden.
       e.preventDefault();
@@ -1428,6 +1555,7 @@ async function reloadFromDB() {
   }
   render();
   if (open && !fresh) closeEditor();
+  retryNoteRoute();
   await workouts.reload();
   await books.reload();
 }
@@ -1453,6 +1581,7 @@ function refreshOpenNote(fresh) {
       const top = scroller.scrollTop;
       const caret = document.activeElement === editor ? caretOffset() : null;
       editor.innerHTML = fresh.content || '';
+      editHistory.reset();
       savedRange = null;
       if (caret != null) setCaretOffset(caret);
       scroller.scrollTop = top;
@@ -1606,9 +1735,122 @@ function initPagesTrack() {
 
 function routeFromHash() {
   const h = location.hash.slice(1);
-  if (workouts.views.includes(h)) { store.set('bn.wview', h); workouts.show(h); }
+  if (h.startsWith('note/')) {
+    let id;
+    try { id = decodeURIComponent(h.slice(5)); } catch { id = null; }
+    if (id) return openNoteRoute(id);
+    // A mangled link (bad %-escapes): no note can match it.
+    history.replaceState(null, '', '#notes');
+    setMode('notes');
+    toast('That link doesn’t point to a note.');
+  }
+  else if (workouts.views.includes(h)) { store.set('bn.wview', h); workouts.show(h); }
   else if (books.views.includes(h)) books.show(h);
   else if (h === 'notes') setMode('notes');
+}
+
+/**
+ * #note/<id> (a reminder notification, or a link): show Notes and open that note, on a phone in
+ * the editor pane. The hash then reads #notes again, so the same link works a second time and a
+ * reload doesn't reopen it. A note that isn't here yet may still come in with the next sync: wait
+ * for it (up to 15 s) and only say it's gone once a sync has finished without bringing it.
+ */
+let routeWait = null;
+function openNoteRoute(id) {
+  history.replaceState(null, '', '#notes');
+  if (app.dataset.mode !== 'notes') setMode('notes');
+  const n = state.notes.find((x) => x.id === id);
+  clearTimeout(routeWait?.timer);
+  routeWait = null;
+  if (!n) {
+    if (current()) closeEditor();
+    else setPane('list');
+    const wait = { id, told: false, armed: false };
+    wait.timer = setTimeout(() => {
+      if (routeWait === wait) routeWait = null;
+      if (!wait.told) toast('That note was deleted.');
+    }, 15000);
+    routeWait = wait;
+    toast('Opening note…', 15000);
+    wait.armed = true;
+    syncNow();
+    return;
+  }
+  // Open it where it can be found in the list too.
+  if (!visibleNotes().some((x) => x.id === id)) setView(n.trashed ? { type: 'trash' } : { type: 'all' });
+  openNote(id);
+  closeReminderNotification(id);
+}
+
+/** A sync attempt finished while a link waits for its note: say so if it didn't bring the note. */
+async function routeSyncStatus(st) {
+  const wait = routeWait;
+  if (!wait?.armed || wait.told || st.status === 'syncing') return;
+  const synced = st.status === 'synced';
+  // The note may have just arrived and the list not reloaded yet: reloadFromDB opens it then.
+  if (state.notes.some((x) => x.id === wait.id) || await db.get('notes', wait.id).catch(() => null)) return;
+  if (routeWait !== wait || wait.told) return;
+  wait.told = true;
+  toast(synced ? 'That note was deleted.' : 'That note isn’t on this device yet.');
+}
+
+/** After a sync: a note a link asked for a moment ago has arrived, so open it after all. */
+function retryNoteRoute() {
+  if (!routeWait || !state.notes.some((x) => x.id === routeWait.id)) return;
+  const { id } = routeWait;
+  closeToast();
+  openNoteRoute(id);
+}
+
+/* ---------------- Reminders ---------------- */
+
+let reminderClock = null;
+
+/** Open the Remind me sheet for the open note and write what was chosen. */
+async function editReminder(n = current()) {
+  if (!n || n.trashed) return;
+  await flushSave();
+  const fresh = state.notes.find((x) => x.id === n.id) || n;
+  const res = await reminderSheet(fresh);
+  if (!res) return;
+  if (res.action === 'set') {
+    await setReminder(fresh, { at: res.at, done: false });
+    toast(`Reminder set for ${fmtWhen(res.at)}`);
+  } else if (res.action === 'done') await finishReminder(fresh.id);
+  else if (res.action === 'remove') {
+    const old = validReminder(fresh.reminder);
+    await setReminder(fresh, null);
+    toast('Reminder removed', { action: 'Undo', onAction: () => { const x = state.notes.find((y) => y.id === fresh.id); if (x && old) setReminder(x, old); } });
+  }
+}
+
+/** Write a note's reminder on top of its latest stored version (one field, last edit wins). */
+function setReminder(n, reminder) {
+  return patchNote(n, () => (reminder ? { reminder: { at: Number(reminder.at), done: !!reminder.done } } : { reminder: null }));
+}
+
+/** Mark a reminder done (its time is kept, so it shows as done until changed or removed). */
+async function finishReminder(id) {
+  const n = state.notes.find((x) => x.id === id);
+  const r = validReminder(n?.reminder);
+  closeReminderNotification(id);
+  if (!n || !r || r.done) return;
+  await setReminder(n, { at: r.at, done: true });
+  toast('Reminder done', { action: 'Undo', onAction: () => { const x = state.notes.find((y) => y.id === id); if (x && validReminder(x.reminder)?.at === r.at) setReminder(x, r); } });
+}
+
+/** Reminders that came due while the app is open (this device's clock). */
+function remindersDue(due) {
+  const [n] = due;
+  const title = n.title || 'Untitled note';
+  const msg = due.length > 1 ? `${due.length} reminders are due, including “${title}”` : `Reminder: ${title}`;
+  const actions = due.length > 1
+    ? [{ label: 'Show', onAction: () => { if (app.dataset.mode !== 'notes') setMode('notes'); setView({ type: 'reminders' }); } }]
+    : [{ label: 'Open', onAction: () => openNoteRoute(n.id) }, { label: 'Done', onAction: () => finishReminder(n.id) }];
+  toast(msg, { actions, duration: 20000 });
+  // Overdue now: the chip, the rows and the sidebar say so.
+  render();
+  if (current()) renderReminderChip(current());
 }
 
 /* ---------------- Settings ---------------- */
@@ -1824,21 +2066,38 @@ async function init() {
   render();
   app.dataset.mode = '';
   const h = location.hash.slice(1);
+  const routeNote = h.startsWith('note/');
+  reminderClock = createReminderClock({ notes: () => state.notes, onDue: remindersDue });
   if (workouts.views.includes(h) || books.views.includes(h)) routeFromHash();
+  else if (routeNote) setMode('notes');
   else if (h !== 'notes' && store.get('bn.mode', 'notes') === 'workouts') workouts.show(store.get('bn.wview', 'workout'));
   else if (h !== 'notes' && store.get('bn.mode', 'notes') === 'books') books.show('books');
   else setMode('notes');
 
   onSyncStatus(renderSyncStatus);
+  onSyncStatus(routeSyncStatus);
   initSync({ onRemoteChange: reloadFromDB });
   const last = store.get('bn.last');
-  if (!isPhone()) {
+  if (routeNote) routeFromHash();
+  else if (!isPhone()) {
     const target = state.notes.find((n) => n.id === last && !n.trashed) || visibleNotes()[0];
     if (target) openNote(target.id);
   }
 
   navigator.storage?.persist?.().catch(() => {});
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+    // A tapped notification (js/sw.js notificationclick): go where it points (#note/<id>, #timer).
+    navigator.serviceWorker.addEventListener('message', (e) => {
+      if (e.data?.type !== 'bn-open' || typeof e.data.url !== 'string') return;
+      let hash = '';
+      try { hash = new URL(e.data.url, location.href).hash; } catch { return; }
+      if (!hash) return;
+      history.replaceState(null, '', hash);
+      routeFromHash();
+    });
+  }
+  reminderClock.arm();
 
   const lastBackup = Number(store.get('bn.lastBackup', '0'));
   if (state.notes.length > 5 && Date.now() - lastBackup > 14 * 864e5) {

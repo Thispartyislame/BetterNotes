@@ -126,9 +126,11 @@ kbd { font: 12px ui-monospace, monospace; border: 1px solid var(--border); borde
 #app.has-np .page-notes > .np-slot { height: calc(var(--np-h) + env(safe-area-inset-bottom, 0px)); background: var(--bg); }
 
 /* The section switcher: pinned at the top on phones and tablets. It never moves; its highlight
-   slides to the section that's showing, and follows a finger that drags the pages. */
+   slides to the section that's showing, and follows a finger that drags the pages. Its track is
+   the page colour with a hairline edge, not a grey fill: iOS 26 tints the status bar from what
+   sits at the top, so every colour up there is --bg (the theme-color metas match it). */
 .mode-bar { display: none; }
-.mode-seg { position: relative; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); height: 36px; max-width: 520px; margin: 0 auto; padding: 2px; border-radius: 10px; background: var(--chip-bg); }
+.mode-seg { position: relative; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); height: 36px; max-width: 520px; margin: 0 auto; padding: 2px; border-radius: 10px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--border); }
 .ms-ind {
   position: absolute; top: 2px; bottom: 2px; left: 2px; width: calc((100% - 4px) / 3); border-radius: 8px;
   background: var(--accent-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
@@ -307,8 +309,9 @@ button.small { font-size: 13px; padding: 6px 12px; }
 #tagChips { display: contents; }
 .chip { background: var(--accent-soft); color: var(--accent); border-radius: 12px; padding: 1px 2px 1px 10px; font-size: 13px; display: inline-flex; align-items: center; }
 .chip button { padding: 3px; margin-left: 2px; color: inherit; border-radius: 50%; position: relative; display: grid; place-items: center; }
-.tag-add { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
-#tagInput { border: 0; background: transparent; font-size: 13px; min-width: 110px; color: var(--text); padding: 2px 0; border-radius: 4px; }
+/* "Add tag" takes the rest of the row (it wraps only when under 120px are left next to the chips). */
+.tag-add { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); flex: 1 1 120px; min-width: 120px; max-width: 260px; }
+#tagInput { border: 0; background: transparent; font-size: 13px; width: 100%; min-width: 0; color: var(--text); padding: 2px 0; border-radius: 4px; }
 #tagInput::placeholder { color: var(--muted); }
 #tagInput::-webkit-calendar-picker-indicator { display: none !important; }
 
@@ -326,19 +329,26 @@ button.small { font-size: 13px; padding: 6px 12px; }
 .editor table { border-collapse: collapse; margin: .6em 0; width: 100%; }
 .editor td, .editor th { border: 1px solid var(--border); padding: 6px 8px; min-width: 40px; vertical-align: top; }
 .editor hr { border: 0; border-top: 1px solid var(--border); margin: 1.2em 0; }
+/* Checklist: an 18px box centred on the item's first line, 30px of room for it, and a 44px hit
+   area around it (js/lists.js boxAt). Only an item's own line is struck through and muted: its
+   nested lists sit in an inline-block, which text-decoration does not reach. */
 .editor ul.checklist { list-style: none; padding-left: 4px; }
-.editor ul.checklist li { position: relative; padding-left: 28px; }
-.editor ul.checklist li::before {
-  content: ""; position: absolute; left: 2px; top: .3em; width: 16px; height: 16px; border: 2px solid var(--muted);
-  border-radius: 4px; cursor: pointer; box-sizing: border-box;
+.editor ul.checklist > li { position: relative; padding-left: 30px; }
+.editor ul.checklist > li::before {
+  content: ""; position: absolute; left: 2px; top: calc(.825em - 9px); width: 18px; height: 18px; border: 2px solid var(--muted);
+  border-radius: 5px; cursor: pointer; box-sizing: border-box; background: var(--bg);
+  transition: background-color 120ms var(--ease-out), border-color 120ms var(--ease-out);
 }
-.editor ul.checklist li[data-checked]::before { background: var(--accent); border-color: var(--accent); }
-.editor ul.checklist li[data-checked]::after {
-  content: ""; position: absolute; left: 7px; top: calc(.3em + 2px); width: 5px; height: 9px;
+.editor ul.checklist > li[data-checked]::before { background: var(--accent); border-color: var(--accent); }
+.editor ul.checklist > li[data-checked]::after {
+  content: ""; position: absolute; left: 7.5px; top: calc(.825em - 7px); width: 5px; height: 10px;
   border: solid var(--on-accent); border-width: 0 2px 2px 0; transform: rotate(45deg); pointer-events: none;
 }
-.editor ul.checklist li[data-checked] { color: var(--muted); text-decoration: line-through; }
-.editor ul.checklist li[data-checked] li:not([data-checked]) { color: var(--text); text-decoration: none; }
+.editor ul.checklist > li[data-checked] {
+  color: var(--muted); text-decoration: line-through; text-decoration-thickness: 1.5px;
+  text-decoration-color: color-mix(in srgb, var(--muted) 80%, transparent);
+}
+.editor ul.checklist > li[data-checked] > :is(ul, ol) { display: inline-block; width: 100%; vertical-align: top; color: var(--text); }
 .editor a.attachment {
   display: inline-flex; gap: 6px; align-items: center; border: 1px solid var(--border); border-radius: 8px;
   padding: 6px 12px; text-decoration: none; color: var(--text); background: var(--bg-soft); margin: 2px 0; cursor: pointer;
@@ -1192,3 +1202,89 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
   .check, .set-btn, .set-row input { height: 44px; min-height: 44px; }
   .bk-chapter { min-height: 44px; }
 }
+
+/* ================= Note reminders (js/reminders.js) ================= */
+#remindBtn { color: var(--muted); }
+#remindBtn.on { color: var(--accent); }
+#remindBtn.on svg path:first-child { fill: var(--accent-soft); }
+/* Under the title, before the tags: when, and whether it has passed or is done. */
+.rem-chip {
+  position: relative; display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 0 12px 0 9px;
+  border-radius: 15px; font-size: 13px; font-weight: 600; background: var(--accent-soft); color: var(--accent);
+  font-variant-numeric: tabular-nums; max-width: 100%;
+}
+.rem-chip[hidden] { display: none; }
+.rem-chip-when { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rem-chip-state::after { content: '·'; margin-left: 5px; }
+.rem-chip[data-state="overdue"] { background: var(--pr-soft); color: var(--warn-text); }
+.rem-chip[data-state="done"] { background: var(--chip-bg); color: var(--muted); font-weight: 500; }
+.rem-chip[data-state="done"] .rem-chip-when { text-decoration: line-through; text-decoration-thickness: 1px; }
+/* Note rows: a small bell and the time, before the edited date. */
+.rem-meta { display: inline-flex; align-items: center; gap: 3px; color: var(--accent); font-weight: 600; font-variant-numeric: tabular-nums; }
+.rem-meta.overdue { color: var(--warn-text); }
+.note-link.active .rem-meta:not(.overdue) { color: var(--accent); }
+.nav-item.has-overdue .count { color: var(--sidebar-warn); font-weight: 700; }
+
+/* The Remind me sheet */
+.sheet-dialog:has(.rem-sheet) { overflow-y: auto; overscroll-behavior: contain; }
+.rem-head { display: flex; flex-direction: column; gap: 2px; }
+.rem-note-title { margin: 0; color: var(--muted); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rem-current {
+  display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 12px;
+  background: var(--accent-soft); color: var(--accent); font-variant-numeric: tabular-nums;
+}
+.rem-current-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; }
+.rem-current-when { font-size: 17px; font-weight: 700; }
+.rem-current-state { font-size: 13px; font-weight: 600; }
+.rem-current[data-state="overdue"] { background: var(--pr-soft); color: var(--warn-text); }
+.rem-current[data-state="done"] { background: var(--chip-bg); color: var(--muted); }
+.rem-current[data-state="done"] .rem-current-when { text-decoration: line-through; text-decoration-thickness: 1px; font-weight: 600; }
+.rem-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.rem-actions button { flex: 1 1 auto; min-height: 44px; padding: 8px 14px; }
+.rem-actions .rem-remove { color: var(--danger); }
+.rem-change { display: flex; flex-direction: column; gap: 14px; }
+.rem-change[hidden] { display: none; }
+.rem-pick {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 48px;
+  padding: 10px 14px; border-radius: 0; background: var(--bg); text-align: left;
+}
+.rem-pick:focus-visible { outline-offset: -2px; }
+.rem-pick-label { font-weight: 600; }
+.rem-pick-when { color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rem-custom { display: flex; flex-direction: column; gap: 6px; }
+.rem-custom-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; }
+.rem-custom-row input { flex: 1 1 190px; min-width: 0; min-height: 44px; font-variant-numeric: tabular-nums; }
+.rem-custom-row button { flex: 1 0 auto; max-width: 100%; min-height: 44px; padding: 0 18px; }
+@media (min-width: 360px) { .rem-custom-row button { flex-grow: 0; } }
+.rem-error { margin: 0; color: var(--danger); font-size: 13px; }
+.rem-error:empty, .rem-alerts-err:empty { display: none; }
+.rem-alerts:empty { display: none; }
+.rem-alerts-off { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; }
+.rem-alerts-line { display: flex; align-items: flex-start; gap: 8px; margin: 0; font-size: 13px; line-height: 1.45; }
+.rem-alerts-line .icon { flex: none; margin-top: 1px; color: var(--muted); }
+.rem-alerts-line.ok { color: var(--muted); }
+.rem-alerts-line.ok .icon { color: var(--accent); }
+.rem-alerts-off .rem-enable { min-height: 40px; }
+.rem-alerts-off .check-list, .rem-alerts-off p { margin: 0; }
+.rem-alerts-err { margin: 0; color: var(--danger); }
+@media (hover: hover) {
+  .rem-pick:hover { background: var(--hover); }
+  .rem-chip:hover { filter: brightness(.97); }
+}
+/* Phone note header (back, notebook, save state, bell, pin, ⋯): the notebook's icon gives way so
+   its name still reads; on the narrowest phones the bell does too (⋯ → Remind me… and the chip
+   under the title still open the sheet). */
+@media (max-width: 419px) { .nb-select > [data-icon] { display: none; } }
+@media (max-width: 359px) { #remindBtn { display: none; } }
+/* Phone: a compact chip, so it shares its row with the tags and "Add tag". */
+@media (max-width: 800px) {
+  .rem-chip { gap: 4px; padding: 0 10px 0 8px; min-width: 0; }
+  .rem-chip-state::after { margin-left: 4px; }
+}
+@media (pointer: coarse) {
+  /* The chip stays small to look at, with a 44px hit area around it. */
+  .rem-chip { min-height: 32px; }
+  .rem-chip::after { content: ''; position: absolute; inset: -6px -2px; }
+  .rem-pick { min-height: 52px; }
+}
+#sortSelect[hidden] { display: none; }

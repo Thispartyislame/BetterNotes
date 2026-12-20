@@ -1,10 +1,10 @@
 // Offline support + push notifications (timer alerts, mirrored to Apple Watch on iPhone).
-const CACHE = 'betternotes-v19';
+const CACHE = 'betternotes-v21';
 const ASSETS = [
   './', './index.html', './styles.css', './icon.svg', './icon-180.png', './icon-192.png', './icon-512.png', './manifest.webmanifest',
   './js/app.js', './js/db.js', './js/sanitize.js', './js/enex.js', './js/api.js', './js/sync.js', './js/push.js',
   './js/timer.js', './js/exercises.js', './js/workouts.js', './js/books.js', './js/downloads.js', './js/audiometa.js', './js/icons.js', './js/ui.js',
-  './js/records.js', './js/chart.js', './js/pages.js',
+  './js/records.js', './js/chart.js', './js/pages.js', './js/lists.js', './js/reminders.js', './js/undo.js',
 ];
 
 self.addEventListener('install', (e) => {
@@ -50,13 +50,27 @@ self.addEventListener('push', (e) => {
   );
 });
 
+/**
+ * A tapped notification opens where its payload points: a reminder's note (./#note/<id>) or the
+ * Timer (./#timer). An open window is focused and told the address (the app routes it without a
+ * reload); with none open, a new one opens there.
+ */
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
-  e.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
-      const c = list[0];
-      if (c) return c.focus();
-      return self.clients.openWindow(e.notification.data?.url || './');
-    })
-  );
+  e.waitUntil(openFromNotification(e.notification.data?.url));
 });
+
+async function openFromNotification(raw) {
+  let url;
+  try { url = new URL(raw || './', self.registration.scope); } catch { url = new URL('./', self.registration.scope); }
+  if (url.origin !== self.location.origin) url = new URL('./', self.registration.scope);
+  const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  const inScope = list.filter((c) => c.url.startsWith(self.registration.scope));
+  const client = inScope.find((c) => c.focused) || inScope.find((c) => c.visibilityState === 'visible') || inScope[0];
+  if (client) {
+    try { await client.focus(); } catch { /* focus may be refused; still route it */ }
+    client.postMessage({ type: 'bn-open', url: url.href });
+    return client;
+  }
+  return self.clients.openWindow(url.href);
+}

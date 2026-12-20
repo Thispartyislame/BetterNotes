@@ -24,6 +24,7 @@ export const ICONS = {
   notebook: '<rect x="5" y="3" width="14" height="18" rx="2"/>' + line('M9 3v18M12.5 8h3.5M12.5 11.5h3.5'),
   tag: line('M3.5 4.5a1 1 0 0 1 1-1h7l9 9-8 8-9-9z') + '<circle cx="8" cy="8" r="1.4"/>',
   hash: line('M5 9h14M5 15h14M10 4l-2 16M16 4l-2 16'),
+  bell: line('M6.3 10.2a5.7 5.7 0 0 1 11.4 0v4.1l1.8 2.9h-15l1.8-2.9z') + line('M10 20.2a2.3 2.3 0 0 0 4 0'),
   pin: line('M9 3.5h6M10 3.5l-.6 5.8L6.5 13h11l-2.9-3.7-.6-5.8M12 13v7.5'),
   trash: line('M4 7h16M10 11v6M14 11v6M6 7l1 12.5a1.5 1.5 0 0 0 1.5 1.5h7a1.5 1.5 0 0 0 1.5-1.5L18 7M9 7V4.5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1V7'),
   plus: line('M12 5v14M5 12h14'),
