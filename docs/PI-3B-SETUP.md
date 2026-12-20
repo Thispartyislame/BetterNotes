@@ -275,6 +275,8 @@ and it also shows how to restore from a PC copy.
 It first saves the current data as `backups/before-restore-<date>.tar.gz` (restore that file to undo; delete it
 yourself when you're happy), then makes the Pi's data exactly the backup. Devices keep their own copy: when they next
 sync, any edit they hold that's newer than the backup is sent back to the Pi (last edit wins).
+It checks free disk space before stopping anything, and if something fails before your data is touched it starts
+BetterNotes again and says what went wrong (messages explained in PI-QUICKSTART.md, "If it doesn't work").
 
 **Pi-hole backup:** in the admin page, **Settings → Teleporter → Export** saves your block lists and settings to a file.
 

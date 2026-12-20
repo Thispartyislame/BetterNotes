@@ -165,7 +165,8 @@ that), and `backups/latest.tar.gz` + `latest.sha256` always point at the newest 
 Restore with `./scripts/restore.sh backups/<file>.tar.gz`. It first saves the current data as
 `backups/before-restore-<date>.tar.gz` (kept until you delete it; restore that file to undo), then makes the Pi's data
 exactly the backup. Devices keep their own copy and push back any edit newer than the backup when they next sync
-(last edit wins), so close the app on other devices before restoring.
+(last edit wins), so close the app on other devices before restoring. The script creates the container if it's
+missing, refuses early if the disk is too full, and restarts the app if anything fails before the data is replaced.
 
 **Off-Pi copies (recommended):** the SD card is a single point of failure, so a Windows PC pulls
 `latest.tar.gz` every day over SSH (through Tailscale, or the home network as a fallback), checks its SHA-256

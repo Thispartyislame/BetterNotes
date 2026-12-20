@@ -237,6 +237,8 @@ your other devices first, and expect them to re-sync when you open them again.
    You should see `Saved the current data first: backups/before-restore-<date>.tar.gz`, then `Restored ...`.
    That `before-restore` file is the Pi's data from just before the restore. To undo, restore that file the
    same way. It isn't deleted automatically; remove it with `rm` once you're happy.
+   It works even if the BetterNotes container doesn't exist yet (a new Pi, or after `docker compose down`):
+   you'll see `No BetterNotes container yet ... Creating it...` first, which is normal.
 
 **If it doesn't work**
 - `pull-backup.log` says `could not reach the Pi`: the Pi is off, or the PC isn't on your home network and
@@ -245,6 +247,13 @@ your other devices first, and expect them to re-sync when you open them again.
   On the Pi run `cd ~/BetterNotes && ./scripts/install-backup-cron.sh` and read what it says.
 - `Permission denied (publickey)`: run the setup in step 3 again.
 - `WARNING: only ... MB free on the SD card` in `~/BetterNotes/backups/backup.log`: free up space, e.g. `docker image prune -f`.
+- Restore says `Not enough free disk space to restore safely`: nothing was changed and BetterNotes kept running.
+  Check with `df -h ~`, free space (`docker system prune`, or `rm` old files listed by `ls -lh ~/BetterNotes/backups`),
+  then run the restore again.
+- Restore says `Restore cancelled before anything was changed`: something failed (it says what) before your data
+  was touched, and BetterNotes was started again. Fix that (usually disk space, as above) and run it again.
+- Restore says `Restore did not finish. BetterNotes is stopped`: run the `./scripts/restore.sh backups/before-restore-...`
+  command it prints to put your data back as it was; that also starts BetterNotes again.
 - To stop the daily copy: `powershell -ExecutionPolicy Bypass -File .\setup-backup.ps1 -Remove` (backups already on the PC stay).
 
 **Updating later:** `cd ~/BetterNotes && git pull && docker compose up -d --build`
