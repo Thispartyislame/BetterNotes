@@ -1091,10 +1091,14 @@ function applyTheme(t) {
   $('#themeBtn .theme-ico').innerHTML = icon(ico, { size: 18 });
   $('#themeBtn').title = `Theme: ${name}${note ? ` (${note})` : ''}. Click for ${next}.`;
   $('#themeBtn').setAttribute('aria-label', `Theme: ${name}. Switch to ${next}`);
-  // Keep the browser chrome (iOS status bar, Android toolbar) in step with the theme.
+  // Keep the browser chrome (iOS status bar, Android toolbar) in step with the theme. index.html has
+  // a light and a dark theme-color (by media query) for Auto; a forced theme sets both to its --bg.
   requestAnimationFrame(() => {
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.content = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || '#ffffff';
+    const bg = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || '#ffffff';
+    for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
+      if (!meta.dataset.auto) meta.dataset.auto = meta.content;
+      meta.content = t === 'auto' ? meta.dataset.auto : bg;
+    }
   });
 }
 

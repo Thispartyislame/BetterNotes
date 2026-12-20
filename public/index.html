@@ -10,7 +10,10 @@
   <meta name="apple-mobile-web-app-title" content="BetterNotes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <link rel="apple-touch-icon" href="icon-180.png">
-  <meta name="theme-color" content="#1d7a4f">
+  <!-- The page background, so the status bar blends into the section switcher. js/app.js applyTheme()
+       overrides both when the in-app theme is set to Light or Dark. -->
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#171b1a" media="(prefers-color-scheme: dark)">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">

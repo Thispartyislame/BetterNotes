@@ -385,8 +385,13 @@ body:has(.modal:not([hidden])) .toast-region { top: calc(env(safe-area-inset-top
    has no section switch of its own here: the one on top is always in reach. */
 @media (max-width: 1023px) {
   :root { --mb-h: calc(44px + env(safe-area-inset-top, 0px)); }
-  #app { display: flex; flex-direction: column; }
-  .mode-bar { display: block; flex: none; height: var(--mb-h); padding: calc(4px + env(safe-area-inset-top, 0px)) 16px 3px; background: var(--bg); border-bottom: 1px solid var(--border); position: relative; z-index: 70; }
+  /* The switcher is fixed to the top edge (not in the flex flow), so the shell starts below it. */
+  #app { display: flex; flex-direction: column; padding-top: var(--mb-h); }
+  /* Fixed at the very top on purpose: iOS 26 tints the status-bar area with the background of a
+     fixed/sticky element touching the top edge; otherwise it draws a blurred "scroll edge effect"
+     over whatever is there, which washed out these labels. The solid background covers the
+     safe-area inset too. Above the pages and drawer (60), below toasts (100) and menus (120). */
+  .mode-bar { display: block; position: fixed; top: 0; left: 0; right: 0; height: var(--mb-h); padding: calc(4px + env(safe-area-inset-top, 0px)) 16px 3px; background: var(--bg); border-bottom: 1px solid var(--border); z-index: 70; }
   .pages { flex: 1; }
   #sidebar { position: absolute; top: var(--mb-h); left: 0; bottom: 0; width: 100%; z-index: 60; display: none; }
   #app[data-pane="sidebar"] #sidebar { display: flex; }
@@ -452,7 +457,7 @@ body:has(.modal:not([hidden])) .toast-region { top: calc(env(safe-area-inset-top
 @media print {
   body { overflow: visible; }
   #sidebar, #listPane, .editor-head, .toolbar-wrap, .banner, .note-meta-bar, .tag-add, .chip button, .timer-bar, .toast-region, .np-strip, .mode-bar, .np-slot { display: none !important; }
-  #app { display: block; height: auto; }
+  #app { display: block; height: auto; padding-top: 0; }
   .pages, .track, .page, .notes-panes { display: block; overflow: visible; transform: none !important; height: auto; contain: none; content-visibility: visible; }
   .page:not(.page-notes) { display: none; }
   .editor-scroll { overflow: visible; padding: 0; }
