@@ -2,12 +2,23 @@
   --bg: #ffffff;
   --bg-soft: #f6f7f6;
   --hover: #eef1ef;
-  --sidebar: #1c2321;
-  --sidebar-text: #d7dedb;
-  --sidebar-muted: #a9b4b0; /* ≥4.5:1 on the sidebar, its hover and its active row */
-  --sidebar-hover: #2a3431;
-  --sidebar-active: #33413c;
-  --sidebar-focus: #6fd39c;
+  /* The sidebar (desktop column and the ☰ drawer) uses the page's own light surfaces in the light
+     theme; the dark theme gives it a deeper shade of its own. Every sidebar colour goes through these. */
+  --sidebar: var(--bg-soft);
+  --sidebar-text: var(--text);
+  --sidebar-muted: var(--muted); /* ≥4.5:1 on the sidebar, its hover and its active row */
+  --sidebar-hover: var(--hover);
+  --sidebar-active: var(--accent-soft);   /* the selected row, as .chip-btn.on */
+  --sidebar-strong: var(--accent);        /* text and icons on the selected row */
+  --sidebar-lift: var(--text);            /* muted controls under the pointer */
+  --sidebar-ring: color-mix(in srgb, var(--accent) 45%, transparent); /* edge of the selected section */
+  --sidebar-seg: var(--chip-bg);          /* the desktop section switch's track */
+  --sidebar-line: var(--border);          /* separator above the footer */
+  --sidebar-edge: var(--border);          /* the desktop column's right edge */
+  --sidebar-focus: var(--accent);
+  --sidebar-ok: var(--accent);
+  --sidebar-warn: var(--warn-text);
+  --sidebar-err: #b3302f;                 /* --danger is 4.4:1 on the hover row; this holds 5.4:1 */
   --text: #1e2422;
   --muted: #56615d;
   --on-accent: #ffffff;
@@ -51,7 +62,9 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #171b1a; --bg-soft: #1e2321; --hover: #242a28; --sidebar: #111514; --sidebar-text: #d7dedb; --sidebar-muted: #a9b4b0;
-    --sidebar-hover: #1d2422; --sidebar-active: #26302d; --text: #e4e9e7; --muted: #9ea9a5; --border: #2c3331; --border-strong: #6b7571;
+    --sidebar-hover: #1d2422; --sidebar-active: #26302d; --sidebar-strong: #fff; --sidebar-lift: #fff; --sidebar-ring: transparent;
+    --sidebar-seg: #1d2422; --sidebar-line: #1d2422; --sidebar-edge: transparent; --sidebar-focus: #6fd39c; --sidebar-ok: #6fd39c; --sidebar-warn: #e8c86a; --sidebar-err: #f4a0a0;
+    --text: #e4e9e7; --muted: #9ea9a5; --border: #2c3331; --border-strong: #6b7571;
     --accent: #4cb985; --accent-hover: #5cc794; --on-accent: #0b1a12; --accent-soft: #1b3328; --mark: #6b5d12; --code-bg: #232927;
     --chip-bg: #2a312f; --danger: #f07272; --on-danger: #1f0b0b; --rest: #5fa3e6; --prep: #e0ad45; --warn-text: #e0ad45; --pr: #e8b54e; --pr-soft: #3a2f12;
     --shadow: 0 8px 24px rgba(0, 0, 0, .5); --shadow-raise: 0 4px 12px rgba(0, 0, 0, .4); color-scheme: dark; --timer-bg: #2b3431; --timer-border: #6b7773;
@@ -59,7 +72,9 @@
 }
 :root[data-theme="dark"] {
   --bg: #171b1a; --bg-soft: #1e2321; --hover: #242a28; --sidebar: #111514; --sidebar-text: #d7dedb; --sidebar-muted: #a9b4b0;
-    --sidebar-hover: #1d2422; --sidebar-active: #26302d; --text: #e4e9e7; --muted: #9ea9a5; --border: #2c3331; --border-strong: #6b7571;
+    --sidebar-hover: #1d2422; --sidebar-active: #26302d; --sidebar-strong: #fff; --sidebar-lift: #fff; --sidebar-ring: transparent;
+    --sidebar-seg: #1d2422; --sidebar-line: #1d2422; --sidebar-edge: transparent; --sidebar-focus: #6fd39c; --sidebar-ok: #6fd39c; --sidebar-warn: #e8c86a; --sidebar-err: #f4a0a0;
+    --text: #e4e9e7; --muted: #9ea9a5; --border: #2c3331; --border-strong: #6b7571;
     --accent: #4cb985; --accent-hover: #5cc794; --on-accent: #0b1a12; --accent-soft: #1b3328; --mark: #6b5d12; --code-bg: #232927;
     --chip-bg: #2a312f; --danger: #f07272; --on-danger: #1f0b0b; --rest: #5fa3e6; --prep: #e0ad45; --warn-text: #e0ad45; --pr: #e8b54e; --pr-soft: #3a2f12;
     --shadow: 0 8px 24px rgba(0, 0, 0, .5); --shadow-raise: 0 4px 12px rgba(0, 0, 0, .4); color-scheme: dark; --timer-bg: #2b3431; --timer-border: #6b7773;
@@ -144,7 +159,8 @@ kbd { font: 12px ui-monospace, monospace; border: 1px solid var(--border); borde
 /* Sidebar */
 #sidebar {
   background: var(--sidebar); color: var(--sidebar-text); display: flex; flex-direction: column;
-  padding: 14px 10px; overflow-y: auto; gap: 4px;
+  padding: 14px 10px; overflow-y: auto; gap: 4px; border-right: 1px solid var(--sidebar-edge);
+  scrollbar-color: color-mix(in srgb, var(--sidebar-muted) 45%, transparent) transparent;
 }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 17px; padding: 2px 8px 10px; }
 .brand img { width: 26px; height: 26px; }
@@ -157,8 +173,8 @@ kbd { font: 12px ui-monospace, monospace; border: 1px solid var(--border); borde
 }
 .nav-label { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .nav-item .icon, .side-link .icon { color: var(--sidebar-muted); }
-.nav-item.active, .side-row.active { background: var(--sidebar-active); color: #fff; }
-.nav-item.active .icon, .side-row.active .icon { color: #fff; }
+.nav-item.active, .side-row.active { background: var(--sidebar-active); color: var(--sidebar-strong); font-weight: 600; }
+.nav-item.active .icon, .side-row.active .icon, .nav-item.active .count, .side-row.active .count { color: var(--sidebar-strong); }
 .count { color: var(--sidebar-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .section-head {
   display: flex; align-items: center; justify-content: space-between; margin-top: 12px; padding: 0 4px 0 10px;
@@ -169,7 +185,7 @@ kbd { font: 12px ui-monospace, monospace; border: 1px solid var(--border); borde
 .side-list { list-style: none; margin: 2px 0; padding: 0; }
 .side-row { display: flex; align-items: center; border-radius: 6px; }
 .side-row .side-link { flex: 1; min-width: 0; padding-right: 6px; }
-.side-row.active .side-link { color: #fff; }
+.side-row.active .side-link { color: var(--sidebar-strong); }
 .side-link .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
 .side-list .empty { color: var(--sidebar-muted); font-size: 13px; padding: 6px 10px; }
 /* Rename/delete live behind a ⋯ per row: always visible on touch, revealed on hover or keyboard focus with a mouse. */
@@ -180,11 +196,11 @@ kbd { font: 12px ui-monospace, monospace; border: 1px solid var(--border); borde
   display: flex; align-items: center; gap: 6px;
 }
 .sync-status .sync-ico:empty { display: none; }
-.sync-status[data-status="synced"] { color: #6fd39c; }
-.sync-status[data-status="error"], .sync-status[data-status="auth"] { color: #f4a0a0; }
-.sync-status[data-status="syncing"] { color: #e8c86a; }
+.sync-status[data-status="synced"] { color: var(--sidebar-ok); }
+.sync-status[data-status="error"], .sync-status[data-status="auth"] { color: var(--sidebar-err); }
+.sync-status[data-status="syncing"] { color: var(--sidebar-warn); }
 .sync-status + .sidebar-footer { margin-top: 0; }
-.sidebar-footer { margin-top: auto; padding-top: 10px; display: grid; grid-template-columns: 1fr 1fr; gap: 2px; border-top: 1px solid var(--sidebar-hover); }
+.sidebar-footer { margin-top: auto; padding-top: 10px; display: grid; grid-template-columns: 1fr 1fr; gap: 2px; border-top: 1px solid var(--sidebar-line); }
 .sidebar-footer button { color: var(--sidebar-muted); font-size: 13px; padding: 7px 8px; display: flex; align-items: center; gap: 7px; white-space: nowrap; text-align: left; }
 .sidebar-footer .theme-ico:empty { display: none; }
 
@@ -402,6 +418,7 @@ body:has(.modal:not([hidden])) .toast-region { top: calc(env(safe-area-inset-top
 @media (max-width: 719px) {
   /* The drawer covers the page; hidden (not removed) so lists keep their scroll position. */
   #app[data-pane="sidebar"] .pages { visibility: hidden; }
+  #sidebar { border-right: 0; } /* full width: no edge to mark */
   .notes-panes { grid-template-columns: minmax(0, 1fr); }
   #app:not([data-npane="editor"]) #editorPane, #app[data-npane="editor"] #listPane { display: none; }
   .mobile-only { display: inline-grid; }
@@ -465,10 +482,10 @@ body:has(.modal:not([hidden])) .toast-region { top: calc(env(safe-area-inset-top
 
 /* ================= Modes ================= */
 .bar-title { position: relative; display: flex; flex-direction: column; justify-content: center; flex: 1; min-width: 0; }
-.mode-switch { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; background: var(--sidebar-hover); border-radius: 10px; padding: 3px; margin-bottom: 10px; }
+.mode-switch { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; background: var(--sidebar-seg); border-radius: 10px; padding: 3px; margin-bottom: 10px; }
 .mode-switch button { color: var(--sidebar-muted); font-size: 12px; padding: 7px 2px 6px; border-radius: 8px; display: flex; flex-direction: column; align-items: center; gap: 3px; line-height: 1.2; position: relative; }
-.mode-switch button.playing::after { content: ''; position: absolute; top: 5px; right: 8px; width: 7px; height: 7px; border-radius: 50%; background: #6fd39c; }
-.mode-switch button.on { background: var(--sidebar-active); color: #fff; font-weight: 600; }
+.mode-switch button.playing::after { content: ''; position: absolute; top: 5px; right: 8px; width: 7px; height: 7px; border-radius: 50%; background: var(--sidebar-ok); }
+.mode-switch button.on { background: var(--sidebar-active); box-shadow: inset 0 0 0 1px var(--sidebar-ring); color: var(--sidebar-strong); font-weight: 600; }
 .side-section { display: flex; flex-direction: column; gap: 4px; }
 /* The sidebar's lower half follows the section; the pages themselves are always laid out. */
 #workoutsNav, #booksNav { display: none; }
@@ -1115,10 +1132,11 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
   .nav-item:hover, .side-row:hover { background: var(--sidebar-hover); }
   .nav-item.active:hover, .side-row.active:hover { background: var(--sidebar-active); }
   .side-row:hover .row-more { opacity: 1; }
-  .row-more:hover { color: #fff; background: var(--sidebar-active); }
-  /* D1: was white text on a near-white background. On the dark sidebar, lift the colour instead. */
-  .section-head .icon-btn:hover { color: #fff; background: var(--sidebar-hover); }
-  .sidebar-footer button:hover, .sync-status:hover { background: var(--sidebar-hover); color: #fff; }
+  .row-more:hover { color: var(--sidebar-lift); background: var(--sidebar-active); }
+  /* D1: lift the colour on hover rather than rely on the background alone. */
+  .section-head .icon-btn:hover { color: var(--sidebar-lift); background: var(--sidebar-hover); }
+  .sidebar-footer button:hover, .sync-status:not([data-status="synced"]):not([data-status="error"]):not([data-status="auth"]):not([data-status="syncing"]):hover { color: var(--sidebar-lift); }
+  .sidebar-footer button:hover, .sync-status:hover { background: var(--sidebar-hover); }
   .note-link:not(.active):hover { background: var(--hover); }
   .pop-menu button:not(:disabled):hover { background: var(--hover); }
   .toolbar button:not(.active):hover { background: var(--hover); }
