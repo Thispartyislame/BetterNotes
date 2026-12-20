@@ -16,7 +16,16 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<div id="app" data-pane="list">
+<div id="app" data-pane="list" data-npane="list">
+  <!-- Phones and tablets: the section switcher, pinned at the top. Only the pages below it move. -->
+  <nav id="modeBar" class="mode-bar" aria-label="Sections">
+    <div class="mode-seg">
+      <span class="ms-ind" aria-hidden="true"></span>
+      <button data-mode="notes" class="on" aria-current="page"><span data-icon="notes" data-icon-size="18"></span><span class="ms-label">Notes</span></button>
+      <button data-mode="workouts"><span data-icon="workouts" data-icon-size="18"></span><span class="ms-label">Workouts</span></button>
+      <button data-mode="books"><span data-icon="books" data-icon-size="18"></span><span class="ms-label"><span class="ms-long">Audiobooks</span><span class="ms-short">Books</span></span></button>
+    </div>
+  </nav>
   <aside id="sidebar">
     <div class="brand"><img src="icon.svg" alt=""> BetterNotes</div>
     <nav class="mode-switch" aria-label="Mode">
@@ -62,11 +71,15 @@
     </div>
   </aside>
 
+  <div id="pages" class="pages">
+  <div id="track" class="track">
+  <section class="page page-notes" data-page="notes" aria-label="Notes">
+  <div class="notes-panes">
   <section id="listPane" aria-label="Note list">
     <header class="list-head">
       <button id="menuBtn" class="icon-btn mobile-only" title="Menu" aria-label="Menu"><span data-icon="menu"></span></button>
       <div class="list-heading bar-title">
-        <div class="title-line"><h2 id="listTitle">All notes</h2><button class="mode-chev" aria-label="Switch mode: Notes, Workouts or Books" title="Switch mode" aria-haspopup="menu" aria-expanded="false"><span data-icon="chevron-down" data-icon-size="18"></span></button></div>
+        <h2 id="listTitle">All notes</h2>
         <span id="listCount" class="muted"></span>
       </div>
       <select id="sortSelect" title="Sort notes" aria-label="Sort notes">
@@ -134,14 +147,19 @@
       <footer id="noteMeta" class="note-meta-bar muted"></footer>
     </div>
   </main>
+  </div>
+  <div class="np-slot" aria-hidden="true"></div>
+  </section>
+  <section class="page" data-page="workouts" aria-label="Workouts">
   <main id="workoutPane">
     <header class="wk-topbar">
       <button id="wkMenuBtn" class="icon-btn" title="Menu" aria-label="Menu"><span data-icon="menu"></span></button>
       <button id="wkTopBack" class="icon-btn" title="Back to history" aria-label="Back to history" hidden><span data-icon="back"></span></button>
-      <div class="bar-title"><span id="wkTopTitle">Workout</span><button class="mode-chev" aria-label="Switch mode: Notes, Workouts or Books" title="Switch mode" aria-haspopup="menu" aria-expanded="false"><span data-icon="chevron-down" data-icon-size="18"></span></button></div>
+      <div class="bar-title"><span id="wkTopTitle">Workout</span></div>
       <button class="sync-chip" data-status="local" aria-label="Sync status"></button>
     </header>
     <div id="wkContent" class="wk-content"></div>
+    <div class="np-slot" aria-hidden="true"></div>
     <nav id="wkTabs" class="wk-tabs" aria-label="Workouts" data-bottom-chrome>
       <button data-wview="workout"><span data-icon="workouts" data-icon-size="22"></span>Workout</button>
       <button data-wview="timer"><span data-icon="timer" data-icon-size="22"></span>Timer</button>
@@ -150,20 +168,25 @@
       <button data-wview="exercises"><span data-icon="exercises" data-icon-size="22"></span>Exercises</button>
     </nav>
   </main>
+  </section>
+  <section class="page" data-page="books" aria-label="Audiobooks">
   <main id="booksPane">
     <header class="wk-topbar">
       <button id="bkMenuBtn" class="icon-btn" title="Menu" aria-label="Menu"><span data-icon="menu"></span></button>
-      <div class="bar-title"><span id="bkTopTitle">Audiobooks</span><button class="mode-chev" aria-label="Switch mode: Notes, Workouts or Books" title="Switch mode" aria-haspopup="menu" aria-expanded="false"><span data-icon="chevron-down" data-icon-size="18"></span></button></div>
+      <div class="bar-title"><span id="bkTopTitle">Audiobooks</span></div>
       <button class="sync-chip" data-status="local" aria-label="Sync status"></button>
       <button id="bkTopMore" class="icon-btn" data-act="more" aria-label="More options" title="More options" aria-haspopup="menu" aria-expanded="false" hidden><span data-icon="more"></span></button>
     </header>
     <div id="bkContent" class="wk-content bk-content"></div>
-    <div id="bkMini" class="bk-mini" hidden data-bottom-chrome></div>
+    <div class="np-slot" aria-hidden="true"></div>
     <nav class="wk-tabs bk-tabs" aria-label="Audiobooks" data-bottom-chrome>
       <button data-bview="books"><span data-icon="library" data-icon-size="22"></span>Library</button>
       <button data-bview="listen"><span data-icon="play" data-icon-size="22"></span>Now playing</button>
     </nav>
   </main>
+  </section>
+  </div>
+  </div>
 </div>
 <div id="nowStrip" class="bk-mini np-strip" hidden data-bottom-chrome aria-label="Now playing"></div>
 

@@ -37,12 +37,15 @@
   --timer-stack: 0px;
   --timer-dock: 0px;
   --overlay-clear: 0px;
-  --strip-h: 0px;
+  --np-h: 0px;
+  --np-lift: 0px;
+  --pages-left: 0px;
   --pane-center: 50vw;
   --pane-width: 100vw;
+  --mb-h: 0px; /* the section switcher's height (phones and tablets) */
   /* Motion: the house deceleration curve, and the sideways slide between Notes, Workouts and Books. */
   --ease-out: cubic-bezier(.16, 1, .3, 1);
-  --dur-switch: 300ms;
+  --dur-switch: 280ms;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -86,9 +89,57 @@ svg.icon { flex: none; display: block; }
 .muted { color: var(--muted); }
 kbd { font: 12px ui-monospace, monospace; border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; }
 
-/* One row that never grows past the viewport: each pane scrolls inside itself, since body doesn't scroll. */
-#app { display: grid; grid-template-columns: 240px 320px 1fr; grid-template-rows: minmax(0, 1fr); height: 100vh; height: calc(100dvh - var(--strip-h)); position: relative; }
+/* One row that never grows past the viewport: each pane scrolls inside itself, since body doesn't scroll.
+   Desktop: the sidebar column, then the sliding pages. Below 1024px: the switcher, then the pages. */
+#app { display: grid; grid-template-columns: 240px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100vh; height: 100dvh; position: relative; }
 #app > * { min-height: 0; }
+
+/* Sections: Notes, Workouts and Books are pages side by side in one track, clipped to the content
+   area (js/pages.js). Only the track moves; pages that aren't showing are inert and, once the track
+   has landed, skipped by layout and paint. pan-y: the browser keeps vertical scrolling, a finger
+   moving sideways drags the pages. */
+.pages { position: relative; min-width: 0; min-height: 0; overflow: hidden; overflow: clip; touch-action: pan-y pinch-zoom; }
+.track { display: flex; height: 100%; transform: translate3d(0, 0, 0); }
+.page { flex: 0 0 100%; min-width: 0; height: 100%; display: flex; flex-direction: column; position: relative; contain: paint; }
+.page.asleep { content-visibility: hidden; }
+.page > main { flex: 1; min-height: 0; }
+.pages-dragging .pages { user-select: none; -webkit-user-select: none; }
+.notes-panes { flex: 1; min-height: 0; display: grid; grid-template-columns: 320px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.notes-panes > * { min-height: 0; }
+/* Room for the now-playing strip, which is fixed to the screen and lifted over this slot. */
+.np-slot { flex: none; height: var(--np-h); }
+#app.has-np .page-notes > .np-slot { height: calc(var(--np-h) + env(safe-area-inset-bottom, 0px)); background: var(--bg); }
+
+/* The section switcher: pinned at the top on phones and tablets. It never moves; its highlight
+   slides to the section that's showing, and follows a finger that drags the pages. */
+.mode-bar { display: none; }
+.mode-seg { position: relative; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); height: 36px; max-width: 520px; margin: 0 auto; padding: 2px; border-radius: 10px; background: var(--chip-bg); }
+.ms-ind {
+  position: absolute; top: 2px; bottom: 2px; left: 2px; width: calc((100% - 4px) / 3); border-radius: 8px;
+  background: var(--accent-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+  transition: transform var(--dur-switch) var(--ease-out);
+}
+.ms-ind.dragging { transition: none; }
+.mode-seg button {
+  position: relative; z-index: 1; display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; min-height: 0;
+  height: 32px; padding: 0 6px; border-radius: 8px; font-size: 13px; font-weight: 500; line-height: 1; color: var(--muted); white-space: nowrap;
+}
+/* 32px to look at, 44px to hit. */
+.mode-seg button::before { content: ''; position: absolute; inset: -6px 0; }
+.mode-seg button.on { color: var(--accent); font-weight: 600; }
+.mode-seg button:focus-visible { outline-offset: -2px; }
+.ms-label { overflow: hidden; text-overflow: ellipsis; }
+.ms-short { display: none; }
+/* Narrow phones (320–374px): "Books" for short, and a tighter icon gap so "Workouts" fits whole.
+   The hit area stays 44px tall and the full button wide. */
+@media (max-width: 374px) {
+  .ms-long { display: none; } .ms-short { display: inline; }
+  .mode-seg button { gap: 4px; padding: 0 2px; }
+  .mode-seg button svg { width: 16px; height: 16px; }
+}
+/* A book is playing: a dot after Audiobooks, as the sidebar's switch shows. */
+.mode-seg button.playing::after { content: ''; position: absolute; top: 5px; right: 6px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+@media (prefers-reduced-motion: reduce) { .ms-ind { transition-duration: 120ms; transition-timing-function: ease-out; } }
 
 /* Sidebar */
 #sidebar {
@@ -323,15 +374,31 @@ body:has(.modal:not([hidden])) .toast-region { top: calc(env(safe-area-inset-top
 @media (min-width: 720px) { .mobile-only { display: none !important; } }
 
 @media (max-width: 1100px) {
-  #app { grid-template-columns: 210px 280px 1fr; }
+  #app { grid-template-columns: 210px minmax(0, 1fr); }
   .editor-scroll { padding: 20px 24px 80px; }
 }
-@media (max-width: 719px) {
-  #app { display: block; }
-  #sidebar, #listPane, #editorPane { position: absolute; inset: 0; display: none; }
+@media (min-width: 1024px) and (max-width: 1100px) {
+  .notes-panes { grid-template-columns: 280px minmax(0, 1fr); }
+}
+/* Phones and tablets: the switcher on top, the pages below it, the sidebar a drawer behind ☰ that
+   opens under the switcher (full width on a phone, beside a dimmed page on a tablet). The drawer
+   has no section switch of its own here: the one on top is always in reach. */
+@media (max-width: 1023px) {
+  :root { --mb-h: calc(44px + env(safe-area-inset-top, 0px)); }
+  #app { display: flex; flex-direction: column; }
+  .mode-bar { display: block; flex: none; height: var(--mb-h); padding: calc(4px + env(safe-area-inset-top, 0px)) 16px 3px; background: var(--bg); border-bottom: 1px solid var(--border); position: relative; z-index: 70; }
+  .pages { flex: 1; }
+  #sidebar { position: absolute; top: var(--mb-h); left: 0; bottom: 0; width: 100%; z-index: 60; display: none; }
   #app[data-pane="sidebar"] #sidebar { display: flex; }
-  #app[data-pane="list"] #listPane { display: flex; }
-  #app[data-pane="editor"] #editorPane { display: flex; }
+  #sidebar .mode-switch { display: none; }
+  /* New note sits on the strip's room, which already clears the home indicator. */
+  #app.has-np .fab { bottom: calc(16px + var(--timer-stack)); }
+}
+@media (max-width: 719px) {
+  /* The drawer covers the page; hidden (not removed) so lists keep their scroll position. */
+  #app[data-pane="sidebar"] .pages { visibility: hidden; }
+  .notes-panes { grid-template-columns: minmax(0, 1fr); }
+  #app:not([data-npane="editor"]) #editorPane, #app[data-npane="editor"] #listPane { display: none; }
   .mobile-only { display: inline-grid; }
   .editor-head { padding: 6px 8px 6px 4px; gap: 4px; }
   .nb-select select { max-width: 34vw; }
@@ -362,19 +429,13 @@ body:has(.modal:not([hidden])) .toast-region { top: calc(env(safe-area-inset-top
   }
   #noteList { padding-bottom: calc(88px + var(--overlay-clear)); }
 }
-/* Tablet, 720–1023px (iPad portrait): Notes shows the list and the note side by side, and the
-   sidebar slides over them from ☰ like the phone drawer. Workouts and Books keep their sidebar. */
+/* Tablet, 720–1023px (iPad portrait): the switcher on top like a phone, so every section slides the
+   same full width. Notes shows the list and the note side by side; Workouts and Books get the
+   phone's top bar and tabs; the sidebar slides over the page from ☰. */
 @media (min-width: 720px) and (max-width: 1023px) {
-  #app:not([data-mode="workouts"]):not([data-mode="books"]) { grid-template-columns: 320px 1fr; }
-  #app:not([data-mode="workouts"]):not([data-mode="books"]) #sidebar {
-    position: absolute; inset: 0 auto 0 0; width: 280px; z-index: 60; display: none; box-shadow: var(--shadow);
-  }
-  #app:not([data-mode="workouts"]):not([data-mode="books"])[data-pane="sidebar"] #sidebar { display: flex; }
-  #app:not([data-mode="workouts"]):not([data-mode="books"])[data-pane="sidebar"]::after {
-    content: ''; position: absolute; inset: 0; z-index: 55; background: rgba(0, 0, 0, .45);
-  }
-  #app:not([data-mode="workouts"]):not([data-mode="books"]) #menuBtn { display: inline-grid !important; }
-  #app:not([data-mode="workouts"]):not([data-mode="books"]) .list-head .mode-chev { display: inline-grid; }
+  #sidebar { width: 280px; box-shadow: var(--shadow); }
+  #app[data-pane="sidebar"]::after { content: ''; position: absolute; inset: var(--mb-h) 0 0 0; z-index: 55; background: rgba(0, 0, 0, .45); }
+  #menuBtn { display: inline-grid !important; }
   .list-head { padding-left: 4px; gap: 4px; }
   /* No sync chip in this list head: the open note's "Saved · synced" and the drawer show sync, and a
      wrong password still gets its own line under the search. */
@@ -390,82 +451,24 @@ body:has(.modal:not([hidden])) .toast-region { top: calc(env(safe-area-inset-top
 
 @media print {
   body { overflow: visible; }
-  #sidebar, #listPane, .editor-head, .toolbar-wrap, .banner, .note-meta-bar, .tag-add, .chip button, .timer-bar, .toast-region, .np-strip { display: none !important; }
+  #sidebar, #listPane, .editor-head, .toolbar-wrap, .banner, .note-meta-bar, .tag-add, .chip button, .timer-bar, .toast-region, .np-strip, .mode-bar, .np-slot { display: none !important; }
   #app { display: block; height: auto; }
+  .pages, .track, .page, .notes-panes { display: block; overflow: visible; transform: none !important; height: auto; contain: none; content-visibility: visible; }
+  .page:not(.page-notes) { display: none; }
   .editor-scroll { overflow: visible; padding: 0; }
 }
 
 /* ================= Modes ================= */
-/* App-bar title with a chevron: where the sidebar is a drawer (phone; Notes on a tablet) a tap on
-   the title opens the Notes / Workouts / Books switch. The chevron is the button; its hit area
-   stretches over the whole title. Elsewhere the title is plain text and the chevron is hidden. */
 .bar-title { position: relative; display: flex; flex-direction: column; justify-content: center; flex: 1; min-width: 0; }
-.title-line { display: flex; align-items: center; gap: 2px; min-width: 0; }
-.title-line h2 { min-width: 0; }
-.mode-chev { display: none; flex: none; place-items: center; width: 24px; height: 24px; min-width: 0; min-height: 0; padding: 0; color: var(--muted); border-radius: 6px; }
-.mode-chev::after { content: ''; position: absolute; inset: -4px 0; border-radius: 8px; }
-.mode-chev:focus-visible { outline: none; }
-.mode-chev:focus-visible::after { outline: 2px solid var(--accent); outline-offset: -2px; }
-@media (hover: hover) { .bar-title:has(.mode-chev:hover) { color: var(--accent); } .mode-chev:hover { color: var(--accent); } }
 .mode-switch { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; background: var(--sidebar-hover); border-radius: 10px; padding: 3px; margin-bottom: 10px; }
 .mode-switch button { color: var(--sidebar-muted); font-size: 12px; padding: 7px 2px 6px; border-radius: 8px; display: flex; flex-direction: column; align-items: center; gap: 3px; line-height: 1.2; position: relative; }
 .mode-switch button.playing::after { content: ''; position: absolute; top: 5px; right: 8px; width: 7px; height: 7px; border-radius: 50%; background: #6fd39c; }
 .mode-switch button.on { background: var(--sidebar-active); color: #fff; font-weight: 600; }
 .side-section { display: flex; flex-direction: column; gap: 4px; }
-#workoutsNav, #workoutPane { display: none; }
-#app[data-mode="workouts"] #notesNav, #app[data-mode="workouts"] #listPane, #app[data-mode="workouts"] #editorPane { display: none; }
-#app[data-mode="workouts"] #workoutsNav { display: flex; }
-#app[data-mode="workouts"] { grid-template-columns: 240px 1fr; }
-#app[data-mode="workouts"] #workoutPane { display: flex; }
-#booksNav, #booksPane { display: none; }
-#app[data-mode="books"] #notesNav, #app[data-mode="books"] #listPane, #app[data-mode="books"] #editorPane { display: none; }
-#app[data-mode="books"] #booksNav { display: flex; }
-#app[data-mode="books"] { grid-template-columns: 240px 1fr; }
-#app[data-mode="books"] #booksPane { display: flex; }
-
-/* Switching sections slides sideways (js/app.js setMode, View Transitions API). Notes → Workouts →
-   Books: the new section comes in from the right and pushes the old one out to the left; .vt-back
-   reverses it. What every section shares holds still: the sidebar column, the sync chip, the timer
-   bar and the now-playing strip (which becomes the Books mini player). The names only exist during
-   a switch, and taps go straight through to the section that is arriving. */
-.vt-mode .sync-chip { view-transition-name: bn-sync; }
-.vt-mode #timerBar { view-transition-name: bn-timer; }
-.vt-mode #nowStrip, .vt-mode #bkMini { view-transition-name: bn-np; }
-@media (min-width: 720px) { .vt-mode #sidebar { view-transition-name: bn-side; } }
-/* Set by setMode on a held piece that sits elsewhere in the new section: it travels with it instead. */
-html.vt-mode .sync-chip.vt-loose, html.vt-mode #timerBar.vt-loose { view-transition-name: none; }
-html.vt-mode::view-transition { pointer-events: none; }
-/* The sidebar column stays on top: a timer pill sliding out with Workouts passes under it like the rest. */
-html.vt-mode::view-transition-group(bn-side) { z-index: 1; }
-html.vt-mode::view-transition-group(*) { animation-duration: var(--dur-switch); animation-timing-function: var(--ease-out); }
-@media (prefers-reduced-motion: no-preference) {
-  /* root is the section itself. A held piece that only one side has (the tablet's sidebar column,
-     a timer bar the timer screen hides) travels with its own section instead of fading over it. */
-  html.vt-mode::view-transition-old(root), html.vt-mode::view-transition-new(root),
-  html.vt-mode::view-transition-old(*):only-child, html.vt-mode::view-transition-new(*):only-child {
-    mix-blend-mode: normal; animation-duration: var(--dur-switch); animation-timing-function: var(--ease-out); animation-fill-mode: both;
-  }
-  html.vt-mode::view-transition-old(root), html.vt-mode::view-transition-old(*):only-child { animation-name: bn-slide-to-left; }
-  html.vt-mode::view-transition-new(root), html.vt-mode::view-transition-new(*):only-child { animation-name: bn-slide-from-right; }
-  html.vt-mode.vt-back::view-transition-old(root), html.vt-mode.vt-back::view-transition-old(*):only-child { animation-name: bn-slide-to-right; }
-  html.vt-mode.vt-back::view-transition-new(root), html.vt-mode.vt-back::view-transition-new(*):only-child { animation-name: bn-slide-from-left; }
-  /* The strip and the Books mini player look alike: move one picture between them, not a double image. */
-  /* (The :only-child rules above are more specific, so a strip with no partner still slides.) */
-  html.vt-mode::view-transition-old(bn-np) { animation: none; opacity: 0; }
-  html.vt-mode::view-transition-new(bn-np) { animation: none; }
-}
-@keyframes bn-slide-to-left { to { transform: translateX(-100vw); } }
-@keyframes bn-slide-from-right { from { transform: translateX(100vw); } }
-@keyframes bn-slide-to-right { to { transform: translateX(100vw); } }
-@keyframes bn-slide-from-left { from { transform: translateX(-100vw); } }
-@keyframes bn-fade-out { to { opacity: 0; } }
-@keyframes bn-fade-in { from { opacity: 0; } }
-/* Reduced motion: nothing travels; the sections cross-fade quickly in place. */
-@media (prefers-reduced-motion: reduce) {
-  html.vt-mode::view-transition-group(*) { animation: none; }
-  html.vt-mode::view-transition-old(*) { animation: bn-fade-out 150ms ease both; mix-blend-mode: plus-lighter; }
-  html.vt-mode::view-transition-new(*) { animation: bn-fade-in 150ms ease both; mix-blend-mode: plus-lighter; }
-}
+/* The sidebar's lower half follows the section; the pages themselves are always laid out. */
+#workoutsNav, #booksNav { display: none; }
+#app[data-mode="workouts"] #notesNav, #app[data-mode="books"] #notesNav { display: none; }
+#app[data-mode="workouts"] #workoutsNav, #app[data-mode="books"] #booksNav { display: flex; }
 
 /* Sync chip in the phone top bars: the save/sync state at a glance. */
 .sync-chip {
@@ -491,7 +494,7 @@ html.vt-mode::view-transition-group(*) { animation-duration: var(--dur-switch); 
 @media (prefers-reduced-motion: reduce) { .sync-chip .icon { animation: none !important; } }
 
 /* ================= Workouts ================= */
-#workoutPane { flex-direction: column; min-width: 0; min-height: 0; height: 100%; background: var(--bg-soft); }
+#workoutPane { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; background: var(--bg-soft); }
 .wk-topbar { display: none; }
 .wk-content { flex: 1; overflow-y: auto; padding: 24px 28px calc(48px + var(--overlay-clear)); }
 /* Keep focused or scrolled-to controls clear of the sticky workout header and the timer bar. */
@@ -826,17 +829,10 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
   #app[data-pane="sidebar"] ~ .timer-bar { display: none !important; }
 }
 
-@media (max-width: 719px) {
-  #app[data-mode="workouts"] { display: block; }
-  #app[data-mode="workouts"][data-pane="list"] #workoutPane { display: flex; position: absolute; inset: 0; }
-  #app[data-mode="workouts"][data-pane="sidebar"] #workoutPane { display: none; }
-  .mode-chev { display: inline-grid; }
-  .wk-topbar { display: flex; align-items: center; gap: 8px; padding: calc(8px + env(safe-area-inset-top)) 12px 8px; border-bottom: 1px solid var(--border); background: var(--bg); font-weight: 600; }
-  .wk-content { padding: 14px 16px calc(32px + var(--overlay-clear)); }
-  .wk-h1 { font-size: 22px; }
-  /* Room below Finish workout so an Undo toast (over the tabs and the timer bar) never covers it. */
-  .wk-content:has(.wk-finish) { padding-bottom: calc(96px + var(--overlay-clear)); }
-  .wk-head { top: -14px; }
+/* Phones and tablets: Workouts and Books name the page in a top bar (☰ opens the drawer) and
+   switch views with tabs along the bottom. The switcher above handles the status bar inset. */
+@media (max-width: 1023px) {
+  .wk-topbar { display: flex; align-items: center; gap: 8px; padding: 4px 12px; border-bottom: 1px solid var(--border); background: var(--bg); font-weight: 600; }
   .wk-tabs {
     display: grid; grid-template-columns: repeat(5, 1fr); border-top: 1px solid var(--border); background: var(--bg);
     padding-bottom: env(safe-area-inset-bottom);
@@ -844,6 +840,21 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
   .wk-tabs button { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 12px; padding: 7px 0 8px; color: var(--muted); border-radius: 0; min-width: 0; }
   .wk-tabs button.active { color: var(--accent); font-weight: 600; }
   .wk-tabs button:focus-visible { outline-offset: -3px; }
+  .bk-tabs { grid-template-columns: repeat(2, 1fr); }
+  /* The top bar already names the page. */
+  .wk-page .dup-title { display: none !important; }
+  .wk-page > .title-row:has(.dup-title) { justify-content: flex-end; }
+  /* The top bar and bottom tabs already name the page and lead back to the library. */
+  .bk-page > .title-row .wk-h1 { display: none; }
+  .bk-page > .title-row { justify-content: flex-end; }
+}
+
+@media (max-width: 719px) {
+  .wk-content { padding: 14px 16px calc(32px + var(--overlay-clear)); }
+  .wk-h1 { font-size: 22px; }
+  /* Room below Finish workout so an Undo toast (over the tabs and the timer bar) never covers it. */
+  .wk-content:has(.wk-finish) { padding-bottom: calc(96px + var(--overlay-clear)); }
+  .wk-head { top: -14px; }
   .entry { padding: 10px; }
   /* History row: name, then the date on one line, then the stats on their own line. */
   .hist-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; row-gap: 2px; padding: 12px 10px 12px 14px; }
@@ -856,9 +867,7 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
   .rest-chip { padding: 0 10px; gap: 4px; }
   .rest-word { display: none; }
   .rest-off { text-transform: capitalize; }
-  /* The top bar already names the page. */
-  .wk-page .dup-title, .desk-only { display: none !important; }
-  .wk-page > .title-row:has(.dup-title) { justify-content: flex-end; }
+  .desk-only { display: none !important; }
   .chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 -16px; padding: 0 16px 2px; scroll-padding: 0 16px;
     --fl: 0px; --fr: 0px; mask-image: linear-gradient(to right, transparent 0, #000 var(--fl), #000 calc(100% - var(--fr)), transparent 100%); }
   .chips::-webkit-scrollbar { display: none; }
@@ -885,7 +894,7 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
 .ring-fg.empty { opacity: 0; }
 
 /* ================= Audiobooks ================= */
-#booksPane { flex-direction: column; min-width: 0; min-height: 0; height: 100%; background: var(--bg-soft); position: relative; }
+#booksPane { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; background: var(--bg-soft); position: relative; }
 .bk-page { max-width: 1100px; }
 .bk-head-actions { display: flex; align-items: center; gap: 4px; }
 .bk-refresh { color: var(--muted); border-radius: 8px; }
@@ -917,7 +926,7 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
 .bk-cover { container-type: inline-size; }
 .bk-cover.tiny { width: 44px; height: 44px; flex: none; border-radius: 6px; box-shadow: none; }
 .bk-cover.tiny .bk-cover-fallback { font-size: 16px; }
-.bk-cover.big { width: min(340px, calc(72vw - var(--timer-dock)), calc(42vh - var(--timer-dock))); margin: 4px auto 0; border-radius: 12px; box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 10%, transparent), var(--shadow); }
+.bk-cover.big { width: min(340px, calc(72vw - var(--timer-dock)), calc(42vh - var(--timer-dock) - var(--mb-h))); margin: 4px auto 0; border-radius: 12px; box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 10%, transparent), var(--shadow); }
 .bk-bar { height: 4px; background: var(--border); border-radius: 2px; margin-top: 6px; overflow: hidden; }
 .bk-bar i { display: block; height: 100%; background: var(--accent); }
 .bk-card-text { padding: 6px 2px 0; min-width: 0; }
@@ -942,6 +951,9 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
 .bk-content[data-view="listen"] { padding-bottom: calc(40px + var(--overlay-clear)); }
 .bk-player { max-width: 520px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
 .bk-player-top { display: flex; align-items: center; }
+/* Phones and tablets: the top bar and the tabs already lead back to the library, and the top bar
+   has its own ⋯. (After the rule above, which it overrides.) */
+@media (max-width: 1023px) { .bk-player-top { display: none; } }
 .bk-meta { text-align: center; display: flex; flex-direction: column; gap: 2px; align-items: center; }
 .bk-title { font-size: 22px; margin: 0; line-height: 1.25; }
 /* Chapter: a quiet chip like the rest chip on a workout exercise; it opens the chapter list. */
@@ -1027,9 +1039,10 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
 .bk-mini .bk-skip { position: relative; color: var(--text); }
 .bk-mini .bk-skip svg { width: 32px; height: 32px; }
 .bk-mini .bk-skip small { position: absolute; font-size: 9px; font-weight: 700; top: 50%; left: 50%; transform: translate(-50%, -30%); }
-/* Now-playing strip in Notes and Workouts (js/books.js renderStrip). */
+/* The now-playing strip (js/books.js renderStrip): fixed to the screen across the sliding pages and
+   lifted over the current page's .np-slot, above its tabs (js/ui.js initChrome). */
 .np-strip { padding: 6px 12px 6px; }
-.np-strip.np-pinned { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; padding-bottom: calc(6px + env(safe-area-inset-bottom, 0px)); box-shadow: 0 -4px 14px rgba(0, 0, 0, .06); }
+#nowStrip { position: fixed; left: var(--pages-left); right: 0; bottom: 0; z-index: 30; transform: translate3d(0, calc(-1 * var(--np-lift)), 0); }
 .np-strip .bk-mini-main { gap: 10px; }
 .np-strip .bk-cover.tiny { width: 38px; height: 38px; }
 
@@ -1047,14 +1060,7 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
 .bk-opt { border: 1px solid var(--border); background: var(--bg); border-radius: 12px; padding: 12px 6px; font-size: 15px; font-variant-numeric: tabular-nums; }
 
 @media (max-width: 719px) {
-  #app[data-mode="books"] { display: block; }
-  #app[data-mode="books"][data-pane="list"] #booksPane { display: flex; position: absolute; inset: 0; }
-  #app[data-mode="books"][data-pane="sidebar"] #booksPane { display: none; }
-  .bk-tabs { grid-template-columns: repeat(2, 1fr); }
   .bk-content { padding-bottom: calc(24px + var(--overlay-clear)); }
-  /* The top bar and bottom tabs already name the page and lead back to the library. */
-  .bk-player-top, .bk-page > .title-row .wk-h1 { display: none; }
-  .bk-page > .title-row { justify-content: flex-end; }
   .bk-player { gap: 14px; }
   .bk-grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 16px 12px; }
   .bk-row { grid-auto-columns: 124px; }
@@ -1062,18 +1068,18 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
   .bk-meta .bk-dl-done { min-height: 24px; }
   /* The cover gives way so title, seek bar and transport always fit above the tabs, from an
      iPhone SE to a Safari tab with its toolbars showing. dvh follows those toolbars. */
-  .bk-cover.big { width: min(340px, calc(72vw - var(--timer-dock)), calc(34vh - var(--timer-dock))); }
+  .bk-cover.big { width: min(340px, calc(72vw - var(--timer-dock)), calc(34vh - var(--timer-dock) - var(--mb-h))); }
   @supports (height: 1dvh) {
-    .bk-cover.big { width: min(340px, calc(72vw - var(--timer-dock)), calc(34dvh - var(--timer-dock))); }
+    .bk-cover.big { width: min(340px, calc(72vw - var(--timer-dock)), calc(34dvh - var(--timer-dock) - var(--mb-h))); }
   }
 }
 /* Short phone screens: Download stays in the ⋯ menu (progress and "Downloaded" still show here). */
 @media (max-width: 719px) and (max-height: 720px) {
   .bk-meta .bk-dl:has(> .bk-dl-btn) { display: none; }
   .bk-player { gap: 10px; }
-  .bk-cover.big { width: min(340px, calc(72vw - var(--timer-dock)), calc(30vh - var(--timer-dock))); }
+  .bk-cover.big { width: min(340px, calc(72vw - var(--timer-dock)), calc(30vh - var(--timer-dock) - var(--mb-h))); }
   @supports (height: 1dvh) {
-    .bk-cover.big { width: min(340px, calc(72vw - var(--timer-dock)), calc(30dvh - var(--timer-dock))); }
+    .bk-cover.big { width: min(340px, calc(72vw - var(--timer-dock)), calc(30dvh - var(--timer-dock) - var(--mb-h))); }
   }
 }
 /* An iPhone SE in a Safari tab, maybe with a rest timer docked: the controls still come first.
@@ -1082,9 +1088,9 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
 @media (max-width: 719px) and (max-height: 600px) {
   .bk-content[data-view="listen"] { padding-top: 8px; }
   .bk-player { gap: 8px; }
-  .bk-cover.big { width: max(64px, calc(20vh - var(--timer-dock))); margin-top: 0; }
+  .bk-cover.big { width: max(64px, calc(20vh - var(--timer-dock) - var(--mb-h))); margin-top: 0; }
   @supports (height: 1dvh) {
-    .bk-cover.big { width: max(64px, calc(20dvh - var(--timer-dock))); }
+    .bk-cover.big { width: max(64px, calc(20dvh - var(--timer-dock) - var(--mb-h))); }
   }
   .bk-chapter { margin-top: 2px; }
   .bk-controls .bk-play { width: 64px; height: 64px; }

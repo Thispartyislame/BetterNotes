@@ -254,98 +254,185 @@ document.addEventListener('scroll', (e) => { if (e.target.classList?.contains('c
 window.addEventListener('resize', () => document.querySelectorAll('.chips').forEach(chipFade));
 
 /* ---------------- Bottom chrome ---------------- */
-// Everything pinned to the bottom of the screen (workout tabs, book tabs, mini player,
-// now-playing strip) is marked with [data-bottom-chrome]. We measure it and publish:
+// The section pages slide (js/pages.js); the timer pill and the now-playing strip don't. They are
+// fixed to the screen and sit above whatever bottom chrome the current page has. Each page marks
+// its own tab bar with [data-bottom-chrome] and keeps an empty .np-slot where the strip goes: the
+// slot holds the strip's room in the page's flow, and the strip is lifted to sit over it.
+// We measure the current page and publish:
 //   --bottom-chrome   px from the bottom of the viewport to the top of that chrome (0 when none)
 //   --timer-h         height of the floating timer bar when it's showing, else 0
 //   --timer-stack     room the toast and the New-note button leave for the timer bar
 //   --overlay-clear   bottom padding scroll areas need so nothing hides behind the timer bar
+//   --timer-dock      height of the timer while it's docked in Books (the player's cover gives way)
 //   --pane-center     x centre of the active content pane (the timer pill centres on it)
 //   --pane-width      width of that pane
-//   --strip-h         height of the now-playing strip while it's pinned below the app (Notes)
+//   --np-h            height of the now-playing strip while it shows (each page's .np-slot)
+//   --np-lift         how far the strip sits above the bottom of the screen (the page's tab bar)
+//   --pages-left      left edge of the sliding pages (the strip spans them, not the sidebar)
 
 export function initChrome() {
   const root = document.documentElement;
   const app = $('#app');
   const bar = $('#timerBar');
   const strip = $('#nowStrip');
+  const viewport = $('#pages');
   let queued = false;
+  let sa = null;
+  const pageOf = (mode) => document.querySelector(`.page[data-page="${mode || 'notes'}"]`);
+  const set = (k, v) => { if (root.style.getPropertyValue(k) !== v) root.style.setProperty(k, v); };
+  const shown = (el) => el && !el.hidden && el.getClientRects().length > 0;
 
-  function placeStrip() {
-    // In Workouts the strip sits above the tabs, in the pane's own flow; elsewhere it's pinned below the app.
-    const mode = app.dataset.mode;
-    const tabs = $('#wkTabs');
-    if (mode === 'workouts' && tabs && strip.parentElement !== tabs.parentElement) tabs.before(strip);
-    else if (mode !== 'workouts' && strip.parentElement !== document.body) app.after(strip);
-    strip.classList.toggle('np-pinned', strip.parentElement === document.body);
+  /** env(safe-area-inset-bottom) in px: the floating timer never sits lower than that. */
+  function safeBottom() {
+    if (sa == null) {
+      const probe = document.createElement('div');
+      probe.style.cssText = 'position:fixed;bottom:0;height:env(safe-area-inset-bottom,0px);visibility:hidden;pointer-events:none';
+      document.body.append(probe);
+      sa = probe.offsetHeight;
+      probe.remove();
+    }
+    return sa;
   }
 
-  // In Books the timer is a slim row docked in the pane's own flow, just above the mini player
-  // and tabs: it shrinks the page instead of floating over the player's controls, and it takes
-  // less height than a floating pill plus its gap. Everywhere else it floats as a pill.
+  // In Books the timer is a slim row docked in the page's own flow, just above the strip and
+  // tabs: it shrinks the page instead of floating over the player's controls, and it takes less
+  // height than a floating pill plus its gap. Everywhere else it floats as a pill.
   function placeTimer() {
     const pane = $('#booksPane');
-    const mini = $('#bkMini');
-    const dock = app.dataset.mode === 'books' && pane && mini;
-    if (dock && bar.parentElement !== pane) mini.before(bar);
+    const slot = pane?.querySelector('.np-slot');
+    const dock = app.dataset.mode === 'books' && pane && slot;
+    if (dock && bar.nextElementSibling !== slot) slot.before(bar);
     else if (!dock && bar.parentElement !== document.body) document.body.append(bar);
-    if (bar.classList.contains('docked') !== !!dock) bar.classList.toggle('docked', !!dock);
+    if (bar.classList.contains('docked') !== !!dock) {
+      bar.classList.toggle('docked', !!dock);
+      bar.style.transform = '';
+    }
   }
 
-  function activePane() {
+  /**
+   * Where the bottom chrome sits on a page (the current one, or one a finger is dragging in):
+   * lift = the strip's distance above the screen bottom; bottom = height of strip + tabs (+ dock).
+   */
+  function geometry(mode) {
+    const page = pageOf(mode);
+    const vh = innerHeight;
+    const sh = strip.hidden ? 0 : strip.offsetHeight;
+    let lift = 0;
+    let top = vh;
+    if (sh) {
+      const slot = page?.querySelector('.np-slot');
+      const r = slot?.getBoundingClientRect();
+      if (r && r.height) lift = Math.max(0, Math.round(vh - r.top - sh));
+      top = vh - lift - sh;
+    }
+    page?.querySelectorAll('[data-bottom-chrome], #timerBar.docked').forEach((el) => {
+      if (!shown(el)) return;
+      const r = el.getBoundingClientRect();
+      if (r.height && r.bottom > vh / 2) top = Math.min(top, r.top);
+    });
+    return { lift, bottom: Math.max(0, Math.round(vh - top)) };
+  }
+
+  /** The pane the timer pill centres on, where it will be once the track has landed. */
+  function paneBox() {
     const mode = app.dataset.mode;
-    if (mode === 'workouts') return $('#workoutPane');
-    if (mode === 'books') return $('#booksPane');
-    const ed = $('#editorPane');
-    return ed.getClientRects().length ? ed : $('#listPane');
+    const page = pageOf(mode);
+    let pane = mode === 'workouts' ? $('#workoutPane') : mode === 'books' ? $('#booksPane') : null;
+    if (!pane) {
+      const ed = $('#editorPane');
+      pane = ed.getClientRects().length ? ed : $('#listPane');
+    }
+    const pr = pane?.getBoundingClientRect();
+    const gr = page?.getBoundingClientRect();
+    const vr = viewport.getBoundingClientRect();
+    if (!pr || !pr.width || !gr) return null;
+    return { left: vr.left + (pr.left - gr.left), width: pr.width };
   }
 
   function measure() {
     queued = false;
-    placeStrip();
     placeTimer();
-    const set = (k, v) => { if (root.style.getPropertyValue(k) !== v) root.style.setProperty(k, v); };
-    const stripPinned = strip.classList.contains('np-pinned') && !strip.hidden;
-    set('--strip-h', stripPinned ? `${strip.offsetHeight}px` : '0px');
-    const vh = innerHeight;
-    let top = vh;
+    const vr = viewport.getBoundingClientRect();
+    set('--pages-left', `${Math.round(vr.left)}px`);
+    const sh = strip.hidden ? 0 : strip.offsetHeight;
+    set('--np-h', `${sh}px`);
+    app.classList.toggle('has-np', !!sh);
+    const g = geometry(app.dataset.mode);
+    set('--np-lift', `${g.lift}px`);
+    set('--bottom-chrome', `${g.bottom}px`);
     const docked = bar.classList.contains('docked');
-    document.querySelectorAll(docked ? '[data-bottom-chrome], #timerBar' : '[data-bottom-chrome]').forEach((el) => {
-      if (el.hidden || !el.getClientRects().length) return;
-      const r = el.getBoundingClientRect();
-      if (r.height && r.bottom > vh / 2) top = Math.min(top, r.top);
-    });
-    set('--bottom-chrome', `${Math.max(0, Math.round(vh - top))}px`);
     // A docked timer is part of the bottom chrome above; only a floating one needs room of its own.
-    const th = !docked && !bar.hidden && bar.getClientRects().length ? bar.offsetHeight : 0;
+    const th = !docked && shown(bar) ? bar.offsetHeight : 0;
     set('--timer-h', `${th}px`);
     // Docked in Books: the player's cover gives up that height so its controls still fit.
-    set('--timer-dock', docked && !bar.hidden && bar.getClientRects().length ? `${bar.offsetHeight}px` : '0px');
+    set('--timer-dock', docked && shown(bar) ? `${bar.offsetHeight}px` : '0px');
     set('--timer-stack', th ? `${th + 10}px` : '0px');
     set('--overlay-clear', th ? `${th + 24}px` : '0px');
-    const pane = activePane();
-    const pr = pane?.getBoundingClientRect();
-    if (pr && pr.width) {
-      set('--pane-center', `${Math.round(pr.left + pr.width / 2)}px`);
-      set('--pane-width', `${Math.round(pr.width)}px`);
-    } else {
-      set('--pane-center', '50vw');
-      set('--pane-width', '100vw');
-    }
+    const box = paneBox();
+    set('--pane-center', box ? `${Math.round(box.left + box.width / 2)}px` : '50vw');
+    set('--pane-width', box ? `${Math.round(box.width)}px` : '100vw');
   }
   const schedule = () => { if (!queued) { queued = true; requestAnimationFrame(measure); } };
 
+  /* While a finger drags the pages, the strip and the timer pill ease between where they sit on
+     the page that's leaving and where they will sit on the one coming in. */
+  let drag = null;
+  function dragTo(fromMode, toMode, frac) {
+    if (!drag || drag.from !== fromMode || drag.to !== toMode) {
+      drag = { from: fromMode, to: toMode, a: geometry(fromMode), b: geometry(toMode) };
+    }
+    const { a, b } = drag;
+    const f = Math.max(0, Math.min(1, frac));
+    if (!strip.hidden) strip.style.transform = `translate3d(0, ${-(a.lift + (b.lift - a.lift) * f)}px, 0)`;
+    if (!bar.hidden && !bar.classList.contains('docked')) {
+      const s = safeBottom();
+      const dy = (Math.max(b.bottom, s) - Math.max(a.bottom, s)) * f;
+      bar.style.transform = `translate(-50%, ${-dy}px)`;
+    }
+  }
+
+  /** Before a switch: where the strip and the timer are on screen right now. */
+  function snapshot() {
+    return {
+      strip: shown(strip) ? strip.getBoundingClientRect() : null,
+      bar: shown(bar) && !bar.classList.contains('docked') ? bar.getBoundingClientRect() : null,
+    };
+  }
+
+  /**
+   * After a switch (or a swipe that went back): measure the new page, then let the strip and the
+   * timer glide from where they were to where they now belong, in step with the pages (FLIP).
+   */
+  function settle(before, timing) {
+    drag = null;
+    for (const el of [strip, bar]) {
+      el.getAnimations?.().forEach((a) => a.cancel());
+      el.style.transform = '';
+    }
+    measure();
+    if (!before || !timing?.duration) return;
+    const glide = (el, from) => {
+      if (!from || !shown(el) || (el === bar && bar.classList.contains('docked'))) return;
+      const to = el.getBoundingClientRect();
+      const dy = from.top - to.top;
+      const dx = el === bar ? from.left + from.width / 2 - (to.left + to.width / 2) : 0;
+      if (Math.abs(dy) < 1 && Math.abs(dx) < 1) return;
+      const base = getComputedStyle(el).transform;
+      const end = base === 'none' ? 'translate(0, 0)' : base;
+      el.animate([{ transform: `translate(${dx}px, ${dy}px) ${base === 'none' ? '' : base}`.trim() }, { transform: end }], { duration: timing.duration, easing: timing.easing });
+    };
+    glide(strip, before.strip);
+    glide(bar, before.bar);
+  }
+
   const ro = new ResizeObserver(schedule);
-  const watch = () => {
-    ro.disconnect();
-    document.querySelectorAll('[data-bottom-chrome], #timerBar, #editorPane, #listPane, #workoutPane, #booksPane').forEach((el) => ro.observe(el));
-  };
-  watch();
+  document.querySelectorAll('[data-bottom-chrome], #timerBar, #nowStrip, #editorPane, #listPane, #workoutPane, #booksPane, #pages').forEach((el) => ro.observe(el));
   const mo = new MutationObserver(schedule);
-  mo.observe(app, { attributes: true, attributeFilter: ['data-mode', 'data-pane'] });
-  document.querySelectorAll('[data-bottom-chrome], #timerBar').forEach((el) => mo.observe(el, { attributes: true, attributeFilter: ['hidden', 'class'] }));
-  addEventListener('resize', schedule);
+  mo.observe(app, { attributes: true, attributeFilter: ['data-mode', 'data-pane', 'data-npane'] });
+  document.querySelectorAll('[data-bottom-chrome], #timerBar, #nowStrip').forEach((el) => mo.observe(el, { attributes: true, attributeFilter: ['hidden', 'class'] }));
+  addEventListener('resize', () => { sa = null; schedule(); });
   measure();
-  // now(): place and measure at once, e.g. inside a mode switch before its "after" snapshot.
-  return { update: schedule, now: measure };
+  // now(): place and measure at once. snapshot()/settle(): glide the strip and timer through a
+  // section switch. dragTo(): follow a finger dragging the pages.
+  return { update: schedule, now: measure, snapshot, settle, dragTo };
 }

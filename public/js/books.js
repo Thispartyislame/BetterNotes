@@ -66,7 +66,6 @@ const hue = (s) => [...s].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
 export function initBooks(ctx) {
   const { toast, uid, isVisible } = ctx;
   const content = $('#bkContent');
-  const mini = $('#bkMini');
   const strip = $('#nowStrip');
   let playedThisSession = false;
   const modal = $('#bkModal');
@@ -726,7 +725,7 @@ export function initBooks(ctx) {
         const url = coverUrls.get(k);
         coverUrls.delete(k);
         setTimeout(() => URL.revokeObjectURL(url), 60_000);
-        if (cur?.book.id === id) { updateMediaSession(); miniKey = ''; stripKey = ''; }
+        if (cur?.book.id === id) { updateMediaSession(); stripKey = ''; }
       }
     }
     if (ev === 'progress') renderDownloads();
@@ -1094,8 +1093,9 @@ export function initBooks(ctx) {
     </div>`;
   }
 
-  function render() {
-    if (isVisible()) {
+  /** force: draw the page even though Books isn't showing (a finger is dragging it into view). */
+  function render(force = false) {
+    if (isVisible() || force === true) {
       content.innerHTML = bs.view === 'listen' ? playerHTML() : libraryHTML();
       content.dataset.view = bs.view;
       content.dataset.book = bs.view === 'listen' ? cur?.book.id || '' : '';
@@ -1108,10 +1108,9 @@ export function initBooks(ctx) {
       });
       $('#bkTopTitle').textContent = bs.view === 'listen' ? 'Now playing' : 'Audiobooks';
       $('#bkTopMore').hidden = bs.view !== 'listen' || !cur;
-      miniKey = '';
     }
     stripKey = '';
-    renderDynamic();
+    renderDynamic(force);
     renderDownloads();
   }
 
@@ -1129,10 +1128,11 @@ export function initBooks(ctx) {
     btn.title = away ? 'Needs home server' : audio.paused ? 'Play' : 'Pause';
   }
 
-  function renderDynamic() {
-    document.querySelector('[data-mode="books"]')?.classList.toggle('playing', !!cur && !audio.paused);
-    renderMini();
-    if (!cur || bs.view !== 'listen' || !isVisible()) return;
+  /** force (true only, not an event): update the player's readouts though Books isn't showing yet. */
+  function renderDynamic(force) {
+    document.querySelectorAll('button[data-mode="books"]').forEach((b) => b.classList.toggle('playing', !!cur && !audio.paused));
+    renderStrip();
+    if (!cur || bs.view !== 'listen' || !(isVisible() || force === true)) return;
     const idx = navIndex();
     const n = cur.nav[idx] || { start: 0, end: null, title: '' };
     const t = position();
@@ -1171,10 +1171,15 @@ export function initBooks(ctx) {
   const miniButtons = (playId) => `<button class="bk-mini-btn bk-skip" data-act="back" aria-label="Back ${skipBack()} seconds" title="Back ${skipBack()} seconds">${ICON.back}<small aria-hidden="true">${skipBack()}</small></button>
         <button class="bk-mini-btn bk-mini-play" data-act="toggle" id="${playId}"></button>`;
 
-  /** The slim strip in Notes and Workouts: the same controls as the mini player; a tap opens the player. */
+  /**
+   * The now-playing strip: skip back, play/pause and a tap to open the player. It stays put at the
+   * bottom of the screen while the sections slide (js/ui.js initChrome). In the Books library it's
+   * the mini player and shows whenever a book is loaded; on the player itself it steps aside; in
+   * Notes and Workouts it shows while a book plays or has played this session.
+   */
   let stripKey = '';
   function renderStrip() {
-    const show = !!cur && !isVisible() && (!audio.paused || (playedThisSession && !isFinished(cur.book.id)));
+    const show = !!cur && (isVisible() ? bs.view !== 'listen' : !audio.paused || (playedThisSession && !isFinished(cur.book.id)));
     if (strip.hidden !== !show) strip.hidden = !show;
     if (!show) return;
     const n = cur.nav[navIndex()];
@@ -1193,28 +1198,6 @@ export function initBooks(ctx) {
     $('#npFill').style.width = `${(s.frac * 100).toFixed(2)}%`;
   }
   strip.addEventListener('click', (e) => { const el = e.target.closest('[data-act]'); if (el) act(el); });
-
-  let miniKey = '';
-  function renderMini() {
-    renderStrip();
-    const show = !!cur && isVisible() && bs.view !== 'listen';
-    mini.hidden = !show;
-    if (!show) return;
-    const key = `${cur.book.id}|${cur.track}|${navIndex()}|${skipBack()}`;
-    if (key !== miniKey) {
-      miniKey = key;
-      const n = cur.nav[navIndex()];
-      mini.innerHTML = `<button class="bk-mini-main" data-act="player" aria-label="Open player: ${esc(cur.book.title)}">
-          ${coverHTML(cur.book, 'tiny')}
-          <span class="bk-mini-text" aria-hidden="true"><b>${esc(cur.book.title)}</b><span class="muted">${esc(n && cur.nav.length > 1 ? n.title : cur.book.author)}</span></span>
-        </button>
-        ${miniButtons('bkMiniPlay')}
-        <div class="bk-mini-bar" aria-hidden="true"><i id="bkMiniFill"></i></div>`;
-    }
-    setPlayButton($('#bkMiniPlay'));
-    const s = stats(cur.book, { ...prog(cur.book.id), track: cur.track, pos: position(), finished: false });
-    $('#bkMiniFill').style.width = `${(s.frac * 100).toFixed(2)}%`;
-  }
 
   /* ---------- sheets ---------- */
   function openSheet(html) {
@@ -1385,13 +1368,25 @@ export function initBooks(ctx) {
     else if (e.key === 'ArrowRight' && cur) { e.preventDefault(); skip(skipFwd()); }
   });
 
-  function showView(view) {
+  /**
+   * keep: a finger has just dragged Books into view (prepare() drew it then), so leave the page as
+   * it is rather than redraw it under the finger.
+   */
+  function showView(view, { keep = false } = {}) {
     if (!VIEWS.includes(view)) view = 'books';
     bs.view = view;
     if (location.hash !== `#${view}`) history.replaceState(null, '', `#${view}`);
-    ctx.openBooks();
-    // Coming from another section, Books shows a moment later (js/app.js setMode).
-    ctx.afterMode(() => { render(); content.scrollTop = 0; });
+    ctx.openBooks({ swipe: keep });
+    ctx.afterMode(() => {
+      if (keep && content.dataset.view === view) { renderDynamic(); renderDownloads(); }
+      else { render(); content.scrollTop = 0; }
+    });
+  }
+
+  /** A finger is about to drag Books into view: draw it as it will look, from the top. */
+  function prepare() {
+    if (content.dataset.view !== bs.view || !content.firstChild || bs.view === 'listen' || libraryKey() !== libKey) render(true);
+    content.scrollTop = 0;
   }
 
   // Refresh the home-server library whenever the app comes back to the foreground.
@@ -1406,6 +1401,10 @@ export function initBooks(ctx) {
     reload,
     render,
     show: showView,
+    prepare,
+    view: () => bs.view,
+    /** Strip, playing dot and player readouts: the bits that follow the audio. */
+    refresh: () => renderDynamic(),
     refreshServer: () => reload({ pi: true }),
     isPlaying: () => !!cur && !audio.paused,
     downloads: { usage: () => dl.usage(), removeAll: removeAllDownloads },

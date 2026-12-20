@@ -1702,17 +1702,29 @@ export function initWorkouts(ctx) {
     if (isVisible() && !typing) render();
   }
 
-  function show(view) {
+  /**
+   * keep: a finger has just dragged Workouts into view (prepare() drew it then), so leave the page
+   * as it is rather than redraw it under the finger.
+   */
+  function show(view, { keep = false } = {}) {
     if (!VIEWS.includes(view)) view = 'workout';
-    if (ws.view !== view) ws.detailId = null;
+    if (ws.view !== view) { ws.detailId = null; keep = false; }
     ws.view = view;
     try { localStorage.setItem('bn.wview', view); } catch { /* ignore */ }
     if (location.hash !== `#${view}`) history.replaceState(null, '', `#${view}`);
-    ctx.openWorkouts(null);
-    // Coming from another section, Workouts shows a moment later (js/app.js setMode): render, measure
-    // and scroll to the top once it does.
-    ctx.afterMode(() => { render(); content.scrollTop = 0; });
+    ctx.openWorkouts(null, { swipe: keep });
+    // Once Workouts is the section showing (js/app.js setMode): render and start at the top.
+    ctx.afterMode(() => {
+      if (keep && content.firstChild) { updateBar(); if (ws.view === 'timer') updateTimerUI(); }
+      else { render(); content.scrollTop = 0; }
+    });
   }
 
-  return { reload, show, render, updateBar, views: VIEWS, hasActive: () => !!active(), exportData: () => ({ workouts: ws.workouts, routines: ws.routines, exercises: ws.custom }) };
+  /** A finger is about to drag Workouts into view: draw it as it will look, from the top. */
+  function prepare() {
+    render();
+    content.scrollTop = 0;
+  }
+
+  return { reload, show, prepare, view: () => ws.view, render, updateBar, views: VIEWS, hasActive: () => !!active(), exportData: () => ({ workouts: ws.workouts, routines: ws.routines, exercises: ws.custom }) };
 }

@@ -7,6 +7,7 @@ import { sanitizeHTML, htmlToText, escapeHTML as esc } from './sanitize.js';
 import { parseEnex } from './enex.js';
 import { icon, hydrateIcons } from './icons.js';
 import { toast, closeToast, confirmSheet, promptSheet, popMenu, initChrome } from './ui.js';
+import { initPages } from './pages.js';
 
 const $ = (s) => document.querySelector(s);
 const app = $('#app');
@@ -453,10 +454,15 @@ function renderMeta(n) {
   $('#noteMeta').innerHTML = `<span>Created ${esc(fmtFull(n.createdAt))}</span><span>Edited ${esc(fmtFull(n.updatedAt))}</span><span>${plural(words, 'word')}</span>`;
 }
 
+/**
+ * pane: what shows in the content area on a phone ('list', 'editor', or 'sidebar' for the drawer).
+ * npane remembers whether the Notes page shows its list or the open note, so the page looks the
+ * same when it slides back in (and while a finger drags it in) as when it left.
+ */
 function setPane(p) {
-  // A mode switch is waiting for its "before" snapshot: the pane changes with the new mode.
-  if (modeSwitch) { modeSwitch.pane = p; return; }
   app.dataset.pane = p;
+  if (p === 'editor') app.dataset.npane = 'editor';
+  else if (p === 'list' && (app.dataset.mode === 'notes' || !state.currentId)) app.dataset.npane = 'list';
 }
 
 // Layouts (match styles.css): a phone shows one pane at a time; from 720px Notes shows the list and
@@ -464,19 +470,12 @@ function setPane(p) {
 // sidebar from 720px.
 const PHONE = '(max-width: 719px)';
 const isPhone = () => matchMedia(PHONE).matches;
-/** The sidebar (and its Notes / Workouts / Books switch) is a drawer behind ☰ right now. */
-const sidebarIsDrawer = () => isPhone() || (app.dataset.mode === 'notes' && matchMedia('(max-width: 1023px)').matches);
-
-/** App bars without the sidebar: the title opens the Notes / Workouts / Books switch, one tap from anywhere. */
-function openModeMenu(btn) {
-  const mode = app.dataset.mode;
-  const pick = (m) => () => document.querySelector(`.mode-switch [data-mode="${m}"]`)?.click();
-  popMenu(btn, [
-    { label: 'Notes', icon: 'notes', checked: mode === 'notes', onSelect: pick('notes') },
-    { label: 'Workouts', icon: 'workouts', checked: mode === 'workouts', onSelect: pick('workouts') },
-    { label: 'Books', icon: 'books', checked: mode === 'books', onSelect: pick('books') },
-  ], { label: 'Switch to', align: 'start' });
-}
+/**
+ * Below 1024px the sidebar is a drawer behind ☰ in every section, and the switcher pinned at the
+ * top of the screen changes section. From 1024px the sidebar is a column with its own switch.
+ */
+const SWITCHER = '(max-width: 1023px)';
+const sidebarIsDrawer = () => matchMedia(SWITCHER).matches;
 
 
 /* ---------------- Notes ---------------- */
@@ -1106,9 +1105,7 @@ function bindEvents() {
   $('#newNoteBtn2').addEventListener('click', () => newNote());
   $('#addNotebookBtn').addEventListener('click', addNotebook);
   $('#menuBtn').addEventListener('click', () => setPane('sidebar'));
-  // The chevron next to each app-bar title stretches over the title, so a tap on the title opens it.
-  document.querySelectorAll('.mode-chev').forEach((b) => b.addEventListener('click', () => openModeMenu(b)));
-  // Tablet Notes: a tap on the dimmed page beside the drawer closes it.
+  // Tablet: a tap on the dimmed page beside the drawer closes it.
   app.addEventListener('click', (e) => { if (e.target === app && app.dataset.pane === 'sidebar') setPane('list'); });
   // Rotating or resizing out of a drawer layout (e.g. iPad portrait → landscape desktop) closes the
   // drawer, so coming back shows the content instead of a drawer and backdrop left open.
@@ -1383,17 +1380,8 @@ function bindEvents() {
   // Keep multiple tabs in sync
   channel?.addEventListener('message', reloadFromDB);
 
-  // Notes / Workouts switcher
-  document.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => {
-    if (b.dataset.mode === 'notes') {
-      const already = modeNow() === 'notes';
-      setMode('notes');
-      if (already && app.dataset.pane === 'sidebar') setPane('list'); // already in Notes: just close the drawer
-      history.replaceState(null, '', '#notes');
-    }
-    else if (b.dataset.mode === 'books') books.show(books.isPlaying() ? 'listen' : 'books');
-    else workouts.show(store.get('bn.wview', 'workout'));
-  }));
+  // Notes / Workouts / Books: the switcher at the top (phones, tablets) and the sidebar's (desktop)
+  document.querySelectorAll('button[data-mode]').forEach((b) => b.addEventListener('click', () => openMode(b.dataset.mode)));
   $('#wkMenuBtn').addEventListener('click', () => setPane('sidebar'));
   $('#bkMenuBtn').addEventListener('click', () => setPane('sidebar'));
   document.querySelectorAll('[data-bview]').forEach((b) => b.addEventListener('click', () => books.show(b.dataset.bview)));
@@ -1482,99 +1470,134 @@ function showBackupTip() {
 }
 
 /*
- * Switching Notes / Workouts / Books slides sideways within the app (View Transitions API):
- * Notes → Workouts → Books slides the new section in from the right, going back reverses it.
- * The sidebar column, sync chip, timer bar and now-playing strip are named in styles.css so they
- * hold still while the section slides. Without the API, at startup, in the background or with a
- * transition already waiting, the switch is instant.
+ * Notes, Workouts and Books are three pages side by side in one track (js/pages.js). Changing
+ * section slides the track; the switcher at the top, the sidebar, the timer, the now-playing strip,
+ * toasts and sheets stay where they are. A finger can drag the pages on a touch screen.
  */
 const MODE_ORDER = ['notes', 'workouts', 'books'];
-/** { to, pane, apply, vt } while a switch waits for its "before" snapshot (a frame at most). */
-let modeSwitch = null;
-let modeAnim = null;
+let pages = null;
 let chrome = null;
-/** The mode the app is showing, or about to show once a pending switch lands. */
-const modeNow = () => modeSwitch?.to ?? app.dataset.mode;
 /**
- * Run fn once the mode that is switching in is showing (now when no switch is waiting). Anything that
- * scrolls, measures or focuses inside a section must wait: until then the section is display:none.
+ * Run fn once the section switching in is the one showing. The pages are always laid out, so that
+ * is now: setMode has already moved app.dataset.mode by the time a section's show() gets here.
  */
-const afterMode = (fn) => (modeSwitch ? modeSwitch.after.push(fn) : fn());
-/** Held pieces: they hold still only where they sit in the same place in both sections. */
-const HELD = ['.sync-chip', '#timerBar'];
-const shownEl = (sel) => [...document.querySelectorAll(sel)].find((el) => el.getClientRects().length);
-const unloose = () => document.querySelectorAll('.vt-loose').forEach((el) => el.classList.remove('vt-loose'));
+const afterMode = (fn) => fn();
 
-function setMode(mode) {
-  if (modeNow() === mode) return;
+/**
+ * Go to a section the way the switcher does. swipe: a finger dragged the page in, so it opens as
+ * it was drawn under the finger (the view it was on), without a redraw.
+ */
+let swipeTiming = null;
+function openMode(mode, { swipe = null } = {}) {
+  swipeTiming = swipe;
+  try {
+    if (mode === 'notes') {
+      const already = app.dataset.mode === 'notes';
+      setMode('notes', { swipe });
+      if (already && app.dataset.pane === 'sidebar') setPane('list'); // already in Notes: just close the drawer
+      history.replaceState(null, '', '#notes');
+    }
+    else if (mode === 'books') books.show(swipe ? books.view() : books.isPlaying() ? 'listen' : 'books', { keep: !!swipe });
+    else workouts.show(swipe ? workouts.view() : store.get('bn.wview', 'workout'), { keep: !!swipe });
+  } finally { swipeTiming = null; }
+}
+
+/** swipe: the timing the finger left the track with, so the rest of the slide matches it. */
+function setMode(mode, { swipe = null } = {}) {
+  if (app.dataset.mode === mode) return;
   if (mode !== 'notes') flushSave();
   // A toast belongs to the mode it came from ("Workout saved", "Moved to trash").
   if (app.dataset.mode) closeToast();
   store.set('bn.mode', mode);
-  // A second switch before the first has landed: land it now, then slide on from there.
-  if (modeSwitch) modeSwitch.apply();
-  modeAnim?.skipTransition();
   const from = app.dataset.mode;
-  const animate = !!from && typeof document.startViewTransition === 'function' && document.visibilityState === 'visible';
-  if (!animate) return applyMode(mode);
-
-  const root = document.documentElement;
-  unloose();
-  const held = HELD.map((sel) => shownEl(sel)?.getBoundingClientRect());
-  const sw = { to: mode, pane: null, done: false, after: [] };
-  sw.apply = () => {
-    if (sw.done) return;
-    sw.done = true;
-    if (modeSwitch === sw) modeSwitch = null;
-    applyMode(mode);
-    if (sw.pane) { setPane(sw.pane); chrome?.now(); }
-    for (const fn of sw.after) {
-      try { fn(); } catch (e) { queueMicrotask(() => { throw e; }); }
-    }
-    // A held piece that sits somewhere else in the new section (the phone's sync chip, the timer
-    // pill that docks as a full-width bar in Books) would morph across the screen: it travels with
-    // its section instead (the old picture slides out alone, the new one is part of the section).
-    HELD.forEach((sel, i) => {
-      const a = held[i];
-      const el = a && shownEl(sel);
-      const b = el?.getBoundingClientRect();
-      if (b && Math.max(Math.abs(a.left - b.left), Math.abs(a.top - b.top), Math.abs(a.width - b.width), Math.abs(a.height - b.height)) > 1) el.classList.add('vt-loose');
-    });
-  };
-  modeSwitch = sw;
-  root.classList.add('vt-mode');
-  root.classList.toggle('vt-back', MODE_ORDER.indexOf(mode) < MODE_ORDER.indexOf(from));
-  let vt;
-  try {
-    vt = document.startViewTransition(sw.apply);
-  } catch {
-    root.classList.remove('vt-mode', 'vt-back');
-    return sw.apply();
-  }
-  modeAnim = vt;
-  vt.finished.catch(() => {}).finally(() => {
-    if (modeAnim !== vt) return; // a newer switch owns the classes now
-    modeAnim = null;
-    root.classList.remove('vt-mode', 'vt-back');
-    unloose();
-  });
-  vt.ready.catch(() => {}); // skipped (another switch, hidden tab): the update still lands
+  const animate = !!from && document.visibilityState === 'visible';
+  const before = animate ? chrome?.snapshot() : null;
+  applyMode(mode);
+  const timing = pages?.go(MODE_ORDER.indexOf(mode), { animate, swipe: !!swipe, ...(swipe || {}) });
+  chrome?.settle(before, timing);
 }
 
 function applyMode(mode) {
   app.dataset.mode = mode;
-  document.querySelectorAll('.mode-switch [data-mode]').forEach((b) => {
+  document.querySelectorAll('button[data-mode]').forEach((b) => {
     b.classList.toggle('on', b.dataset.mode === mode);
     if (b.dataset.mode === mode) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   });
-  if (mode === 'notes') setPane(state.currentId && isPhone() ? 'editor' : 'list');
+  moveIndicator(MODE_ORDER.indexOf(mode));
+  if (mode === 'notes') setPane(isPhone() && state.currentId && app.dataset.npane === 'editor' ? 'editor' : 'list');
   else setPane('list');
   workouts?.updateBar();
-  books?.render();
-  // The strip and timer bar move between panes with the mode: place them before the "after" snapshot.
+  books?.refresh();
   chrome?.now();
   if (mode === 'notes') setTimeout(showBackupTip, 600);
+}
+
+/** The switcher's highlight: under a section, or part way between two while a finger drags. */
+function moveIndicator(pos, dragging = false) {
+  const ind = $('#modeBar .ms-ind');
+  if (!ind) return;
+  ind.classList.toggle('dragging', dragging);
+  ind.style.transform = `translate3d(${pos * 100}%, 0, 0)`;
+}
+
+/** Where a sideways swipe may start: not in text, sliders, sideways scrollers, or under a sheet. */
+const NO_SWIPE = 'input, textarea, select, [contenteditable="true"], .editor, .toolbar, .chips, .bk-row, .bk-seek, canvas, [data-no-swipe]';
+const COVERING = '.modal:not([hidden]), dialog[open], .pop-menu';
+// A touch that closes a menu (js/ui.js closes it on pointerdown, before touchstart reaches the
+// pages) or lands while a sheet or the drawer is open only dismisses: it never also switches
+// section. Window capture runs before ui.js's document listener, so the menu is still there.
+let coveredAtDown = false;
+window.addEventListener('pointerdown', (e) => {
+  if (e.isPrimary) coveredAtDown = app.dataset.pane === 'sidebar' || !!document.querySelector(COVERING);
+}, true);
+function canSwipe(target) {
+  if (!(target instanceof Element)) return false;
+  if (coveredAtDown) return false;
+  // Pinch-zoomed in: one finger pans the zoomed page, it doesn't change section.
+  if (window.visualViewport && visualViewport.scale > 1.01) return false;
+  if (app.dataset.pane === 'sidebar') return false;
+  if (document.querySelector(COVERING)) return false;
+  if (target.closest(NO_SWIPE)) return false;
+  // A note open on a phone is a level below the list: its ← goes back; sideways leaves it alone.
+  if (isPhone() && app.dataset.mode === 'notes' && app.dataset.npane === 'editor') return false;
+  for (let el = target; el && el.id !== 'pages'; el = el.parentElement) {
+    if (el.scrollWidth > el.clientWidth + 1) {
+      const ox = getComputedStyle(el).overflowX;
+      if (ox === 'auto' || ox === 'scroll') return false;
+    }
+  }
+  return true;
+}
+
+function initPagesTrack() {
+  pages = initPages({
+    viewport: $('#pages'),
+    track: $('#track'),
+    start: 0,
+    canStart: canSwipe,
+    onPeek: (i) => {
+      const m = MODE_ORDER[i];
+      if (m === 'workouts') workouts.prepare();
+      else if (m === 'books') books.prepare();
+    },
+    onFrame: (pos) => {
+      const i = pages.index();
+      moveIndicator(pos, true);
+      const to = pos > i ? i + 1 : i - 1;
+      const toMode = MODE_ORDER[to] || MODE_ORDER[i];
+      chrome?.dragTo(MODE_ORDER[i], toMode, Math.abs(pos - i));
+    },
+    onSwipe: (i, timing) => {
+      moveIndicator(i);
+      openMode(MODE_ORDER[i], { swipe: timing });
+    },
+    onCancel: (timing) => {
+      moveIndicator(pages.index());
+      chrome?.settle(chrome.snapshot(), timing);
+    },
+    onSettle: () => chrome?.update(),
+  });
 }
 
 function routeFromHash() {
@@ -1727,7 +1750,7 @@ function renderSyncStatus(st) {
 /* ---------------- Init ---------------- */
 
 const WELCOME = `<p>BetterNotes is a free, private app for your notes, your workouts and your audiobooks. It runs in your browser and can sync through your own home server (a Raspberry Pi). Nothing goes to anyone else’s cloud.</p>
-<p>Switch between <b>Notes</b>, <b>Workouts</b> and <b>Books</b> at the top of the sidebar (on a phone, open it with the menu button). Workouts logs your sets with a rest timer; Books plays audiobooks from your home server or from files you add, and remembers where you stopped.</p>
+<p>Switch between <b>Notes</b>, <b>Workouts</b> and <b>Books</b> at the top of the screen (on a computer, at the top of the sidebar). On a phone or tablet you can also swipe sideways between them. Workouts logs your sets with a rest timer; Books plays audiobooks from your home server or from files you add, and remembers where you stopped.</p>
 <h2>Things to try</h2>
 <ul class="checklist">
 <li data-checked="true">Open BetterNotes</li>
@@ -1775,7 +1798,7 @@ async function init() {
     settings,
     isVisible: () => app.dataset.mode === 'workouts',
     // setMode returns early when Workouts is already showing, so close the phone drawer here.
-    openWorkouts: (view) => { setMode('workouts'); setPane('list'); if (view) workouts.show(view); },
+    openWorkouts: (view, { swipe = false } = {}) => { setMode('workouts', { swipe: swipe ? swipeTiming : null }); setPane('list'); if (view) workouts.show(view); },
     afterMode,
   });
   await workouts.reload();
@@ -1784,7 +1807,7 @@ async function init() {
     toast,
     uid,
     isVisible: () => app.dataset.mode === 'books',
-    openBooks: () => { setMode('books'); setPane('list'); },
+    openBooks: ({ swipe = false } = {}) => { setMode('books', { swipe: swipe ? swipeTiming : null }); setPane('list'); },
     afterMode,
     openSettings,
   });
@@ -1792,6 +1815,7 @@ async function init() {
   books.refreshServer();
 
   bindEvents();
+  initPagesTrack();
   chrome = initChrome();
   render();
   app.dataset.mode = '';
