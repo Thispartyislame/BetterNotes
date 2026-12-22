@@ -5,6 +5,7 @@
 //   • files you add on this device (kept in this browser's storage)
 // Listening progress is a synced store, so you can stop on your phone and carry on on your laptop.
 import { db } from './db.js';
+import { timer } from './timer.js';
 import { api, getToken, serverHealth } from './api.js';
 import { escapeHTML as esc } from './sanitize.js';
 import { readBlobMeta, AUDIO_EXT, IMAGE_EXT, natural, guessFromName } from './audiometa.js';
@@ -443,8 +444,9 @@ export function initBooks(ctx) {
   }
 
   /** Start the player. No await before audio.play() (see the top of this section). */
-  function startAudio() {
+  function startAudio({ retry = false } = {}) {
     wantPlay = true;
+    waiting = null;
     const rewind = pausedAt && pendingSeek == null && Date.now() - pausedAt > AUTO_REWIND_AFTER;
     pausedAt = 0;
     setAudioSession('playback');
@@ -452,6 +454,10 @@ export function initBooks(ctx) {
     if (rewind) audio.currentTime = Math.max(0, audio.currentTime - AUTO_REWIND);
     started?.catch((err) => {
       nowPlaying();
+      // Refused during a call or with the phone locked: try once more when the session is back.
+      if (!retry && ['NotAllowedError', 'AbortError'].includes(err.name) && (document.visibilityState === 'hidden' || interrupted()) && systemPaused()) {
+        waitForSession(interrupted() ? CALL_LIMIT : RETRY_LIMIT, true);
+      }
       if (err.name === 'AbortError') return;
       // A failed load also fires the element's 'error' event, which explains it (playError below).
       if (err.name === 'NotSupportedError' || audio.error) return;
@@ -476,6 +482,7 @@ export function initBooks(ctx) {
   /** Pause. Safe to call when already paused; also stops a file that is still loading from starting. */
   function pause() {
     wantPlay = false;
+    waiting = null;
     audio.pause();
     nowPlaying();
   }
@@ -689,6 +696,7 @@ export function initBooks(ctx) {
   });
   audio.addEventListener('play', () => {
     pausedAt = 0;
+    waiting = null;
     untouched = false;
     playedThisSession = true;
     if (cur && !loading()) learnLength();
@@ -706,7 +714,15 @@ export function initBooks(ctx) {
   });
   // The system pauses the player by itself for a call or another app: wantPlay is left alone, and
   // Play from the lock screen or car carries on.
-  audio.addEventListener('pause', () => { if (audio.paused) pausedAt = Date.now(); saveProgress(true); refreshCards(); renderDynamic(); nowPlaying(); });
+  audio.addEventListener('pause', () => {
+    if (audio.paused) pausedAt = Date.now();
+    systemPausedAt = systemPaused() ? Date.now() : 0;
+    if (systemPausedAt && interrupted()) waitForSession(CALL_LIMIT);
+    saveProgress(true);
+    refreshCards();
+    renderDynamic();
+    nowPlaying();
+  });
   audio.addEventListener('seeked', () => { saveProgress(true); nowPlaying(); });
   audio.addEventListener('durationchange', () => nowPlaying());
   audio.addEventListener('ratechange', () => { renderDynamic(); nowPlaying(); });
@@ -716,7 +732,7 @@ export function initBooks(ctx) {
     const stopHere = !!sleep?.chapter || fading;
     if (sleep?.chapter) sleep = null;
     if (cur.track < cur.book.tracks.length - 1) loadTrack(cur.track + 1, 0, !stopHere);
-    else { finishBook(); nowPlaying(); }
+    else { wantPlay = false; finishBook(); releaseSession(); nowPlaying(); }
   });
   let retried = '';
   audio.addEventListener('error', () => {
@@ -765,7 +781,6 @@ export function initBooks(ctx) {
     const between = audio.ended && wantPlay && !sleep?.chapter && !fading && cur.track < b.tracks.length - 1;
     const going = isGoing() || between;
     try { ms.playbackState = going ? 'playing' : 'paused'; } catch { /* unsupported */ }
-    setAudioSession(going ? 'playback' : 'auto');
     try {
       if (end > n.start) ms.setPositionState({ duration: end - n.start, position: Math.max(0, Math.min(t - n.start, end - n.start)), playbackRate: audio.playbackRate || 1 });
       else ms.setPositionState(); // length not known yet: better none than the previous chapter's
@@ -775,18 +790,63 @@ export function initBooks(ctx) {
   function clearNowPlaying() {
     shown = null;
     shownMeta = '';
-    setAudioSession('auto');
+    releaseSession();
     if (!ms) return;
     try { ms.metadata = null; ms.playbackState = 'none'; ms.setPositionState(); } catch { /* unsupported */ }
   }
 
-  /**
-   * 'playback' while a book plays: keeps going with the phone locked or muted. 'auto' otherwise, so
-   * the workout timer's beeps on their own don't stop music from another app.
-   */
+  /* ---------- audio session (iOS) ---------- */
+  // 'playback' keeps a book going with the phone locked or muted. It stays set from the first play
+  // for as long as the book is open, also while paused: giving it up during a call, or when the car
+  // disconnects, makes it harder for Play to work again before the phone is unlocked.
+  const session = navigator.audioSession;
+  const interrupted = () => session?.state === 'interrupted';
   function setAudioSession(type) {
-    try { if ('audioSession' in navigator && navigator.audioSession.type !== type) navigator.audioSession.type = type; } catch { /* unsupported */ }
+    try { if (session && session.type !== type) session.type = type; } catch { /* unsupported */ }
   }
+
+  /** Back to 'auto', so the workout timer's beeps on their own don't stop music from another app. */
+  function releaseSession() {
+    if (!wantPlay && audio.paused && document.visibilityState === 'visible' && !interrupted()) setAudioSession('auto');
+  }
+  // That matters when a timer starts after the book was paused, and on coming back from the other app.
+  let lastPhases = null;
+  timer.subscribe((t) => {
+    const phases = t.running && t.kind !== 'stopwatch' ? t.phases : null; // a new array for every timer
+    if (phases && phases !== lastPhases) releaseSession();
+    lastPhases = phases;
+  });
+  // Capture: before the timer wakes its own sound.
+  document.addEventListener('visibilitychange', () => { if (lastPhases || !cur || isFinished(cur.book.id)) releaseSession(); }, true);
+
+  // Carry on after a phone call. Only when an interruption came with the pause: when the car or
+  // headphones just disconnect there is none, and the book must not start on the phone's speaker.
+  const CALL_LIMIT = 30 * 60_000;
+  const RETRY_LIMIT = 60_000; // Play was pressed but refused, with no call going on
+  let waiting = null; // { until, retry }: start the book when the session is ours again
+  let systemPausedAt = 0;
+  /** Stopped, but not by the user, the sleep timer, an error or the end of the file. */
+  const systemPaused = () => !!cur && wantPlay && audio.paused && !audio.ended && !audio.error && !loading() && !fading;
+  function waitForSession(limit, retry = false) {
+    if (session?.addEventListener) waiting = { until: Date.now() + limit, retry };
+  }
+  let wasInterrupted = interrupted();
+  session?.addEventListener?.('statechange', () => {
+    const was = wasInterrupted;
+    wasInterrupted = interrupted();
+    if (wasInterrupted) {
+      // The pause can come just before this, or after it (see the 'pause' event).
+      if (!was && Date.now() - systemPausedAt < 2000 && systemPaused()) waitForSession(CALL_LIMIT);
+      return;
+    }
+    // After a call the session can come back as 'inactive' as well as 'active': nothing plays yet.
+    if (!waiting || !(was || session.state === 'active')) return;
+    const { until, retry } = waiting;
+    waiting = null;
+    if (Date.now() > until || !systemPaused()) return;
+    if (sleep?.until && Date.now() >= sleep.until) return pause(); // the sleep timer ran out meanwhile
+    startAudio({ retry });
+  });
 
   /** Move within the chapter on the lock screen. The last bit is left out: it counts as the next chapter. */
   function seekInChapter(t) {

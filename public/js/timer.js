@@ -47,14 +47,18 @@ let idleTimer = null;
 const mayBeep = () => s.running && s.kind !== 'stopwatch' && soundOn();
 function restAudio() {
   clearTimeout(idleTimer);
-  idleTimer = setTimeout(() => { if (!mayBeep() && audio?.state === 'running') audio.suspend().catch(() => {}); }, 1500);
+  idleTimer = setTimeout(() => { if (!mayBeep() && audio && audio.state !== 'suspended') audio.suspend().catch(() => {}); }, 1500);
 }
 // Not just 'suspended': after a phone call or Siri, iOS leaves it 'interrupted'.
 const wakeAudio = () => { if (audio && audio.state !== 'running') audio.resume().catch(() => {}); };
 
 function unlockAudio() {
   try {
-    audio ||= new (window.AudioContext || window.webkitAudioContext)();
+    if (!audio) {
+      audio = new (window.AudioContext || window.webkitAudioContext)();
+      // iOS starts it again by itself after a call: not wanted once the timer is over.
+      audio.addEventListener('statechange', restAudio);
+    }
     wakeAudio();
     restAudio();
   } catch { /* no audio */ }
@@ -192,7 +196,6 @@ function tick() {
 }
 
 function begin(kind, label, phases, { note = '', rest = false } = {}) {
-  unlockAudio();
   Object.assign(s, { kind, label, note, rest, phases, idx: 0, running: true, finishedAt: 0, lastBeep: '', remaining: 0 });
   s.phaseEnd = Date.now() + phases[0].secs * 1000;
   save();
@@ -200,6 +203,7 @@ function begin(kind, label, phases, { note = '', rest = false } = {}) {
   setWake(true);
   syncPush();
   emit();
+  unlockAudio(); // after emit: a paused book gives up the audio session first
 }
 
 export const timer = {
@@ -265,7 +269,6 @@ export const timer = {
 
   resume() {
     if (s.running || !s.kind) return;
-    unlockAudio();
     if (s.kind === 'stopwatch') s.swStart = Date.now();
     else {
       if (s.remaining <= 0) return;
@@ -278,6 +281,7 @@ export const timer = {
     syncPush();
     save();
     emit();
+    unlockAudio();
   },
 
   toggle() {
@@ -328,7 +332,6 @@ export const timer = {
   restore(snap) {
     if (!snap?.kind) return;
     const { left, ...rest } = snap;
-    unlockAudio(); // Undo is a tap
     stopLoop();
     Object.assign(s, rest, { finishedAt: 0, lastBeep: '' });
     if (s.kind === 'stopwatch') { s.swElapsed = left; s.swStart = Date.now(); }
@@ -338,6 +341,7 @@ export const timer = {
     syncPush();
     save();
     emit();
+    unlockAudio(); // Undo is a tap
   },
 
   phaseTitle: () => phaseTitle(s.idx),
