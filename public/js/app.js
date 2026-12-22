@@ -1,4 +1,4 @@
-import { db } from './db.js';
+import { db, unsaved } from './db.js';
 import { initSync, onSyncStatus, syncNow, syncState } from './sync.js';
 import { getToken, setToken, serverHealth } from './api.js';
 import { initWorkouts } from './workouts.js';
@@ -10,7 +10,7 @@ import { toast, closeToast, confirmSheet, promptSheet, popMenu, initChrome } fro
 import { initPages } from './pages.js';
 import { validReminder, isActive, isOverdue, describe as describeReminder, fmtWhen, reminderSheet, createReminderClock, closeReminderNotification } from './reminders.js';
 import { createHistory } from './undo.js';
-import { toggleList, kindAtSelection, enterOnEmptyItem, untickEmptyAfterEnter, checklistShortcut, toggleCheckedInSelection, boxAt, setChecked } from './lists.js';
+import { toggleList, kindAtSelection, enterOnEmptyItem, wrapLooseLine, indentList, untickEmptyAfterEnter, checklistShortcut, toggleCheckedInSelection, boxAt, setChecked } from './lists.js';
 
 const $ = (s) => document.querySelector(s);
 const app = $('#app');
@@ -123,13 +123,10 @@ async function imageToDataURL(file) {
 }
 
 function highlight(text, terms) {
-  let html = esc(text);
-  for (const t of terms) {
-    if (!t) continue;
-    const re = new RegExp(esc(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
-    html = html.replace(re, (m) => `<mark>${m}</mark>`);
-  }
-  return html;
+  // One pass over the plain text, so a term never matches inside an entity or another term's tag.
+  const any = terms.filter(Boolean).sort((a, b) => b.length - a.length).map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  if (!any.length) return esc(text);
+  return String(text).split(new RegExp(`(${any.join('|')})`, 'gi')).map((s, i) => (i % 2 ? `<mark>${esc(s)}</mark>` : esc(s))).join('');
 }
 
 /* ---------------- Persistence ---------------- */
@@ -200,7 +197,40 @@ function markPending(job, d) {
   if ('content' in job) p.body += d;
   if (p.saves > 0) return pending.set(job.id, p);
   pending.delete(job.id);
+  unsaved.drop(job.id);
   if (job.id !== state.currentId) bases.delete(job.id);
+}
+
+/** The page is being hidden or closed: save, and keep a copy in case the write can't finish. */
+function saveOnLeave() {
+  flushSave();
+  for (const [id, p] of pending) {
+    const n = state.notes.find((x) => x.id === id);
+    if (n) unsaved.put(id, { store: 'notes', at: Date.now(), record: n, fields: { ...(p.title > 0 ? { title: n.title } : {}), ...(p.body > 0 ? { content: n.content, text: n.text } : {}) } });
+  }
+}
+
+/** Store edits whose write was cut off when the page closed last time (see saveOnLeave). */
+async function recoverUnsaved() {
+  const left = unsaved.all();
+  if (!left.length) return;
+  // Missing from storage means a new record whose first write was cut off, or one deleted in
+  // another tab: that deletion is still queued, or the server has it and repeats it at the next sync.
+  const deleted = new Set((await db.outbox()).filter((o) => o.deleted).map((o) => o.key));
+  for (const { id, store: name, at, record, fields } of left) {
+    try {
+      if (deleted.has(`${name}:${id}`)) { unsaved.drop(id); continue; }
+      await db.update(name, id, (stored) => {
+        if (name !== 'notes') return !stored || (stored.updatedAt || 0) < record.updatedAt ? record : null;
+        if (!stored) return { ...fixNote(record), updatedAt: at };
+        if (Object.keys(fields).every((k) => k === 'text' || stored[k] === fields[k])) return null; // it was written after all
+        // Changed again since (in another tab, or by a sync): keep both.
+        if ((stored.updatedAt || 0) > at) return conflictingCopy({ ...fixNote(stored), ...fields, updatedAt: at });
+        return { ...stored, ...fields, updatedAt: Math.max(at, (stored.updatedAt || 0) + 1) };
+      });
+      unsaved.drop(id);
+    } catch (err) { console.error(err); }
+  }
 }
 
 const busy = (id, field) => edits[field] || !!pending.get(id)?.[field];
@@ -248,7 +278,7 @@ async function storeEdits(job, mem) {
   const out = copy ? written[0] : written;
   if (copy) {
     state.notes.push(copy);
-    toast('This note was also changed on another device. Their version is kept as a separate note.', 6000);
+    conflictToast();
   }
   // Only the fields written here move the base; another field changed by a sync is still to be
   // shown (refreshOpenNote), and moves it then.
@@ -274,6 +304,8 @@ async function writeNote(id, fn) {
   if (id === state.currentId && !hasEdits()) setStatus('saved');
   return written;
 }
+
+const conflictToast = () => toast('This note was also changed on another device. Their version is kept as a separate note.', 6000);
 
 /** The same field was changed here and on another device: theirs is kept as a separate note. */
 function conflictingCopy(theirs) {
@@ -312,8 +344,21 @@ async function patchNote(n, patch) {
   return mem || out;
 }
 
+/** Change every note that matches, each on top of its latest stored version (see patchNote). */
+async function patchNotes(match, patch) {
+  await flushSave();
+  for (const { id } of state.notes.filter(match)) {
+    const out = await db.update('notes', id, (stored) => {
+      const latest = stored && fixNote(stored);
+      return latest && match(latest) ? { ...latest, ...patch(latest), updatedAt: Math.max(Date.now(), (latest.updatedAt || 0) + 1) } : null;
+    });
+    const mem = out && state.notes.find((x) => x.id === id);
+    if (mem) { Object.assign(mem, out); showLocalEdits(mem); }
+  }
+}
+
 function isBlank(n) {
-  return !n.title && !n.tags.length && !(n.text || '').trim() && !/<(img|a|table|hr)\b/i.test(n.content || '');
+  return !n.title && !n.tags.length && !validReminder(n.reminder) && !(n.text || '').trim() && !/<(img|a|table|hr)\b/i.test(n.content || '');
 }
 
 async function discardIfBlank(n) {
@@ -541,7 +586,7 @@ function openNote(id) {
   $('#emptyState').hidden = true;
   $('#editorWrap').hidden = false;
   titleInput.value = n.title;
-  editor.innerHTML = n.content || '';
+  editor.innerHTML = sanitizeHTML(n.content || ''); // it may have come from another device
   editHistory.reset();
   const ro = !!n.trashed;
   editor.contentEditable = String(!ro);
@@ -691,9 +736,10 @@ async function addNotebook() {
 }
 
 async function renameNotebook(id) {
-  const nb = state.notebooks.find((b) => b.id === id);
-  const name = await promptSheet({ title: 'Rename notebook', label: 'Name', value: nb.name, confirmLabel: 'Rename' });
-  if (!name || name === nb.name) return;
+  const old = state.notebooks.find((b) => b.id === id);
+  const name = await promptSheet({ title: 'Rename notebook', label: 'Name', value: old.name, confirmLabel: 'Rename' });
+  const nb = state.notebooks.find((b) => b.id === id); // a sync may have swapped the object
+  if (!nb || !name || name === nb.name) return;
   nb.name = name;
   nb.updatedAt = Date.now();
   await db.save('notebooks', nb);
@@ -712,9 +758,7 @@ async function deleteNotebook(id) {
     danger: true,
   });
   if (!ok) return;
-  await flushSave();
-  notes.forEach((n) => { Object.assign(n, stopReminder(n)); n.trashed = true; n.pinned = false; n.updatedAt = Date.now(); });
-  await db.save('notes', notes);
+  await patchNotes((n) => !n.trashed && n.notebookId === id, (n) => ({ ...stopReminder(n), trashed: true, pinned: false }));
   state.notebooks = state.notebooks.filter((b) => b.id !== id);
   await db.remove('notebooks', id);
   if (store.get('bn.defaultNb') === id) store.set('bn.defaultNb', state.notebooks[0].id);
@@ -726,9 +770,7 @@ async function deleteNotebook(id) {
 async function renameTag(tag) {
   const name = (await promptSheet({ title: 'Rename tag', label: 'Name', value: tag, confirmLabel: 'Rename' }))?.replace(/^#/, '');
   if (!name || name === tag) return;
-  const changed = state.notes.filter((n) => n.tags.includes(tag));
-  changed.forEach((n) => { n.tags = [...new Set(n.tags.map((t) => (t === tag ? name : t)))]; n.updatedAt = Date.now(); });
-  await db.save('notes', changed);
+  await patchNotes((n) => n.tags.includes(tag), (n) => ({ tags: [...new Set(n.tags.map((t) => (t === tag ? name : t)))] }));
   channel?.postMessage('changed');
   if (state.view.type === 'tag' && state.view.tag === tag) state.view.tag = name;
   render();
@@ -736,11 +778,10 @@ async function renameTag(tag) {
 }
 
 async function deleteTag(tag) {
-  const changed = state.notes.filter((n) => n.tags.includes(tag));
-  const ok = await confirmSheet({ title: `Delete tag “${tag}”?`, body: `It will be removed from ${plural(changed.length, 'note')}. The notes themselves stay.`, confirmLabel: 'Delete tag', danger: true });
+  const count = state.notes.filter((n) => n.tags.includes(tag)).length;
+  const ok = await confirmSheet({ title: `Delete tag “${tag}”?`, body: `It will be removed from ${plural(count, 'note')}. The notes themselves stay.`, confirmLabel: 'Delete tag', danger: true });
   if (!ok) return;
-  changed.forEach((n) => { n.tags = n.tags.filter((t) => t !== tag); n.updatedAt = Date.now(); });
-  await db.save('notes', changed);
+  await patchNotes((n) => n.tags.includes(tag), (n) => ({ tags: n.tags.filter((t) => t !== tag) }));
   channel?.postMessage('changed');
   if (state.view.type === 'tag' && state.view.tag === tag) state.view = { type: 'all' };
   render();
@@ -868,14 +909,46 @@ function applyList(kind) {
   updateToolbarState();
 }
 
+/** Indent or outdent the selected list items; other text goes to the browser's own command. */
+function indentItems(out) {
+  restoreSelection();
+  if (!closestFromSelection('li')) return exec(out ? 'outdent' : 'indent');
+  editHistory.checkpoint();
+  if (indentList(editor, out)) {
+    rememberSelection();
+    scheduleSave();
+  }
+  updateToolbarState();
+}
+
+/** A 3 × 3 table, with the caret in its first cell. The empty line after it is for typing on. */
+function insertTable() {
+  const before = new Set(editor.querySelectorAll('table'));
+  const row = `<tr>${'<td><br></td>'.repeat(3)}</tr>`;
+  insertHTML(`<table><tbody>${row.repeat(3)}</tbody></table><p><br></p>`);
+  const cell = [...editor.querySelectorAll('table')].find((t) => !before.has(t))?.querySelector('td');
+  if (!cell) return;
+  getSelection().collapse(cell, 0);
+  rememberSelection();
+}
+
 async function insertFiles(files) {
+  const id = state.currentId;
+  // Reading a big file takes a moment: it must not land in a note opened meanwhile.
+  const moved = () => {
+    if (state.currentId === id && !current()?.trashed) return false;
+    toast('The file wasn’t added: another note was opened before it was ready.', 5000);
+    return true;
+  };
   for (const f of files) {
     if (f.type.startsWith('image/')) {
       const url = await imageToDataURL(f);
+      if (moved()) return;
       insertHTML(`<img src="${url}" alt="${esc(f.name)}">`);
     } else {
       if (f.size > MAX_ATTACHMENT) { toast(`“${f.name}” is larger than 25 MB and was skipped.`); continue; }
       const url = await readAsDataURL(f);
+      if (moved()) return;
       insertHTML(
         `<a class="attachment" contenteditable="false" href="${url}" download="${esc(f.name)}">📎 ${esc(f.name)} <small>${fmtSize(f.size)}</small></a>&nbsp;`
       );
@@ -962,6 +1035,7 @@ const LIST_KEYS = { Digit7: 'ol', Digit8: 'ul', Digit9: 'check' };
 
 async function runTool({ cmd, block, action }) {
   if (LIST_CMDS[cmd]) return applyList(LIST_CMDS[cmd]);
+  if (cmd === 'indent' || cmd === 'outdent') return indentItems(cmd === 'outdent');
   if (cmd) return exec(cmd);
   if (block) return toggleBlock(block);
   switch (action) {
@@ -990,10 +1064,7 @@ async function runTool({ cmd, block, action }) {
     }
     case 'image': return $('#imageInput').click();
     case 'attach': return $('#attachInput').click();
-    case 'table': {
-      const row = `<tr>${'<td><br></td>'.repeat(3)}</tr>`;
-      return insertHTML(`<table><tbody>${row.repeat(3)}</tbody></table><p><br></p>`);
-    }
+    case 'table': return insertTable();
     case 'date': return insertHTML(esc(new Date().toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })));
   }
 }
@@ -1025,6 +1096,7 @@ function noteToMarkdown(n) {
         let i = 1;
         s += '\n';
         for (const li of c.children) {
+          if (li.tagName === 'UL' || li.tagName === 'OL') { s += walk({ childNodes: [li] }, ctx).replace(/^\n/, ''); continue; } // a list directly inside a list
           if (li.tagName !== 'LI') continue;
           const bullet = c.classList.contains('checklist') ? `- [${li.hasAttribute('data-checked') ? 'x' : ' '}]` : tag === 'OL' ? `${i++}.` : '-';
           s += `${'  '.repeat(depth)}${bullet} ${walk(li, ctx).trim()}\n`;
@@ -1061,7 +1133,7 @@ blockquote{border-left:3px solid #1d7a4f;margin:0;padding:2px 14px;color:#666}pr
 table{border-collapse:collapse}td,th{border:1px solid #ddd;padding:6px}ul.checklist{list-style:none;padding-left:4px}
 ul.checklist>li::before{content:"☐ "}ul.checklist>li[data-checked]::before{content:"☑ "}ul.checklist>li[data-checked]{color:#888;text-decoration:line-through}
 a.attachment{display:inline-block;border:1px solid #ddd;border-radius:8px;padding:6px 12px;text-decoration:none}</style></head>
-<body><h1>${esc(n.title || 'Untitled')}</h1>${n.tags.length ? `<p style="color:#888">${n.tags.map((t) => `#${esc(t)}`).join(' ')}</p>` : ''}${n.content}</body></html>`;
+<body><h1>${esc(n.title || 'Untitled')}</h1>${n.tags.length ? `<p style="color:#888">${n.tags.map((t) => `#${esc(t)}`).join(' ')}</p>` : ''}${sanitizeHTML(n.content || '')}</body></html>`;
   download(`${safeFileName(n.title)}.html`, html, 'text/html');
 }
 
@@ -1114,21 +1186,21 @@ async function importFiles(files) {
         const nbs = (data.notebooks || []).filter((b) => b && b.id && b.name).map((b) => ({ id: String(b.id), name: String(b.name), createdAt: Number(b.createdAt) || Date.now(), updatedAt: Number(b.updatedAt) || Date.now() }));
         const newNbs = nbs.filter((b) => !state.notebooks.some((x) => x.id === b.id));
         state.notebooks.push(...newNbs);
-        await db.save('notebooks', newNbs);
+        await db.save('notebooks', newNbs, { restored: true });
         const fallback = defaultNotebookId();
         const incoming = data.notes.map((n) => normalizeNote(n, fallback)).filter((n) => {
           const ex = state.notes.find((x) => x.id === n.id);
           return !ex || ex.updatedAt < n.updatedAt;
         });
         state.notes = state.notes.filter((x) => !incoming.some((n) => n.id === x.id)).concat(incoming);
-        await db.save('notes', incoming);
+        await db.save('notes', incoming, { restored: true });
         total += incoming.length;
         // Workout data (backups from v2+)
         for (const store of ['workouts', 'routines', 'exercises']) {
           if (!Array.isArray(data[store])) continue;
           const have = new Map((await db.all(store)).map((r) => [r.id, r]));
           const fresh = data[store].filter((r) => r && r.id && (!have.has(r.id) || (have.get(r.id).updatedAt || 0) < (r.updatedAt || 0)));
-          await db.save(store, fresh);
+          await db.save(store, fresh, { restored: true });
         }
         await workouts.reload();
       } else {
@@ -1351,11 +1423,12 @@ function bindEvents() {
   // Enter on an empty list item leaves the list (every browser alike); Enter on a checklist item
   // starts a new unticked one; "[ ] " at the start of a line makes a checklist item.
   editor.addEventListener('beforeinput', (e) => {
-    if (e.inputType === 'insertParagraph' && !e.isComposing && enterOnEmptyItem(editor)) {
+    if (e.inputType !== 'insertParagraph' || e.isComposing) return;
+    if (enterOnEmptyItem(editor)) {
       e.preventDefault();
       scheduleSave();
       updateToolbarState();
-    }
+    } else wrapLooseLine(editor);
   });
   editor.addEventListener('input', (e) => {
     if (e.inputType === 'insertParagraph') untickEmptyAfterEnter(editor);
@@ -1433,8 +1506,9 @@ function bindEvents() {
   editor.addEventListener('paste', (e) => {
     if (current()?.trashed) return;
     const files = [...(e.clipboardData?.files || [])];
-    if (files.length) { e.preventDefault(); rememberSelection(); insertFiles(files); return; }
     const html = e.clipboardData?.getData('text/html');
+    // Excel, Word and Numbers also put a picture of the text on the clipboard: the text wins.
+    if (files.length && !(html && htmlToText(html))) { e.preventDefault(); rememberSelection(); insertFiles(files); return; }
     if (html) { e.preventDefault(); rememberSelection(); insertHTML(sanitizeHTML(html, { paste: true })); }
   });
   editor.addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
@@ -1452,7 +1526,7 @@ function bindEvents() {
     const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
     if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey && closestFromSelection('li')) {
       e.preventDefault();
-      exec(e.shiftKey ? 'outdent' : 'indent');
+      indentItems(e.shiftKey);
     } else if (mod && !e.shiftKey && e.key === 'Enter') {
       // Ctrl/⌘+Enter ticks or unticks the checklist items at the caret or in the selection.
       if (toggleCheckedInSelection(editor, editHistory.checkpoint)) { e.preventDefault(); scheduleSave(); }
@@ -1505,8 +1579,8 @@ function bindEvents() {
     else if (e.key === '/' && !typing) { e.preventDefault(); setPane('list'); $('#search').focus(); }
   });
 
-  window.addEventListener('pagehide', flushSave);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave(); });
+  window.addEventListener('pagehide', saveOnLeave);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveOnLeave(); });
 
   // Keep multiple tabs in sync
   channel?.addEventListener('message', reloadFromDB);
@@ -1580,7 +1654,7 @@ function refreshOpenNote(fresh) {
       const scroller = $('#editorScroll');
       const top = scroller.scrollTop;
       const caret = document.activeElement === editor ? caretOffset() : null;
-      editor.innerHTML = fresh.content || '';
+      editor.innerHTML = sanitizeHTML(fresh.content || '');
       editHistory.reset();
       savedRange = null;
       if (caret != null) setCaretOffset(caret);
@@ -2017,6 +2091,7 @@ async function init() {
   applyTheme(store.get('bn.theme', 'auto'));
   try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch { /* ignore */ }
 
+  await recoverUnsaved();
   [state.notes, state.notebooks] = await Promise.all([db.all('notes'), db.all('notebooks')]);
   state.notes = state.notes.map(fixNote);
   if (!state.notebooks.length) {
@@ -2076,7 +2151,11 @@ async function init() {
 
   onSyncStatus(renderSyncStatus);
   onSyncStatus(routeSyncStatus);
-  initSync({ onRemoteChange: reloadFromDB });
+  initSync({
+    // Other tabs share the sync cursor, so this tab tells them what it pulled.
+    onRemoteChange: () => { channel?.postMessage('changed'); return reloadFromDB(); },
+    onConflict: (theirs) => { conflictToast(); return conflictingCopy(fixNote(theirs)); },
+  });
   const last = store.get('bn.last');
   if (routeNote) routeFromHash();
   else if (!isPhone()) {

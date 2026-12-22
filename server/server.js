@@ -4,7 +4,7 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import { createReadStream, existsSync } from 'node:fs';
-import { pipeline } from 'node:stream';
+import { pipeline, Readable } from 'node:stream';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -37,8 +37,20 @@ const library = createLibrary({ dir: BOOKS_DIR, cacheFile: path.join(DATA_DIR, '
 
 async function writeJSON(file, data) {
   const tmp = `${file}.${process.pid}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(data));
-  await fs.rename(tmp, file);
+  try {
+    // fsync before the rename: otherwise a power cut can leave an empty or missing file that a
+    // device was already told is saved.
+    const fh = await fs.open(tmp, 'w');
+    try { await fh.writeFile(JSON.stringify(data)); await fh.sync(); } finally { await fh.close(); }
+    await fs.rename(tmp, file);
+  } catch (err) {
+    await fs.rm(tmp, { force: true }).catch(() => {}); // disk full: don't leave half a file behind
+    throw err;
+  }
+  // Make the rename itself durable. Records skip this: they only count once index.json, written after them, is.
+  if (path.dirname(file) === DATA_DIR) {
+    try { const d = await fs.open(DATA_DIR, 'r'); try { await d.sync(); } finally { await d.close(); } } catch { /* not supported here */ }
+  }
 }
 
 async function readJSON(file, fallback) {
@@ -51,6 +63,7 @@ async function init() {
   await fs.mkdir(DATA_DIR, { recursive: true });
   for (const s of STORES) await fs.mkdir(path.join(DATA_DIR, 'records', s), { recursive: true });
   index = await readJSON(indexFile, index);
+  savedSeq = index.seq;
   if (!index.serverId) {
     index.serverId = crypto.randomUUID();
     await writeJSON(indexFile, index);
@@ -69,6 +82,11 @@ async function init() {
 // Serialize all writes so sequence numbers stay consistent.
 let queue = Promise.resolve();
 const exclusive = (fn) => (queue = queue.then(fn, fn));
+
+let savedSeq = 0; // index.seq as last written to index.json
+// Revisions follow the clock, so numbers handed out before a restore or crash are never reused:
+// a device whose cursor is from then would silently skip the changes that reuse them.
+const nextSeq = () => (index.seq = Math.max(index.seq + 1, Date.now()));
 
 async function applyChange(c) {
   if (!c || typeof c !== 'object' || !STORES.has(c.store) || !ID_RE.test(String(c.id))) return;
@@ -97,34 +115,64 @@ async function applyChange(c) {
     await writeJSON(recordPath(c.store, c.id), c.record);
     if (c.store === 'notes') trackReminder(c.id, c.record);
   }
-  index.items[key] = { store: c.store, id: c.id, rev: ++index.seq, updatedAt, deleted };
+  index.items[key] = { store: c.store, id: c.id, rev: nextSeq(), updatedAt, deleted };
 }
 
 async function sync(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw Object.assign(new Error('Invalid sync request'), { status: 400 });
   return exclusive(async () => {
     const changes = Array.isArray(body.changes) ? body.changes : [];
+    let cursor = Number(body.cursor) || 0;
+    // The device has seen more than we have: our data was rolled back (a backup was restored).
+    // Send everything, and take a new serverId so devices upload the newer edits they still hold.
+    const rolledBack = cursor > index.seq;
+    if (rolledBack) {
+      cursor = 0;
+      index.serverId = crypto.randomUUID();
+      nextSeq();
+      log('A device is ahead of this server (restored backup?): asking devices to upload everything');
+    }
     const stale = new Set(); // rejected as older: echo ours back even if the cursor is past it
     for (const c of changes) {
       const key = await applyChange(c);
       if (key) stale.add(key);
     }
-    if (changes.length) await writeJSON(indexFile, index);
-    let cursor = Number(body.cursor) || 0;
-    if (cursor > index.seq) cursor = 0; // server data was reset
-    const out = [];
-    for (const [key, it] of Object.entries(index.items)) {
-      if (it.rev <= cursor && !stale.has(key)) continue;
-      if (it.deleted) out.push({ store: it.store, id: it.id, deleted: true, updatedAt: it.updatedAt });
-      else {
-        try {
-          const record = JSON.parse(await fs.readFile(recordPath(it.store, it.id), 'utf8'));
-          out.push({ store: it.store, id: it.id, deleted: false, updatedAt: it.updatedAt, record });
-        } catch { /* file missing; skip */ }
+    // Also when an earlier request failed halfway (disk full): never hand out a cursor that isn't on disk.
+    if (index.seq !== savedSeq) {
+      await writeJSON(indexFile, index);
+      savedSeq = index.seq;
+    }
+    const items = Object.entries(index.items).filter(([key, it]) => it.rev > cursor || stale.has(key)).map(([, it]) => it);
+    // 0 is lower than what the device sent, which makes it check our serverId again right away.
+    return { since: cursor, cursor: rolledBack ? 0 : index.seq, items };
+  });
+}
+
+// The /sync response as text, one record in memory at a time: a new device pulling everything
+// (hundreds of MB after an Evernote import) would otherwise exhaust the Pi's memory. Runs outside
+// exclusive(), so a slow device doesn't hold up the others; a record changed meanwhile has a
+// higher rev and is sent again next time.
+async function* syncResponse({ since, cursor, items }) {
+  let buf = '{"changes":[';
+  let sep = '';
+  for (const it of items) {
+    const change = { store: it.store, id: it.id, deleted: it.deleted, updatedAt: it.updatedAt };
+    if (!it.deleted) {
+      try {
+        change.record = JSON.parse(await fs.readFile(recordPath(it.store, it.id), 'utf8'));
+      } catch (err) {
+        if (err.code === 'ENOENT') continue; // deleted since
+        log('Could not read', it.store, it.id, err.code || 'damaged file');
+        // A read error may pass: keep the device's cursor before this record so it's asked for again.
+        if (err.code && it.rev > since) cursor = Math.min(cursor, it.rev - 1);
+        continue;
       }
     }
-    return { cursor: index.seq, changes: out };
-  });
+    buf += sep + JSON.stringify(change);
+    sep = ',';
+    if (buf.length > 65536) { yield buf; buf = ''; }
+  }
+  yield `${buf}],"cursor":${cursor}}`;
 }
 
 /* ---------------- push ---------------- */
@@ -138,20 +186,24 @@ function cancelJobs(subId) {
   jobs.delete(subId);
 }
 
+const PUSH_TIMEOUT = 15_000; // a push service that never answers must not hold up later reminders
 const TIMER_PUSH = { TTL: 120, urgency: 'high', topic: 'bn-timer' };
 
+// Returns true when sending failed in a way that may pass (no network, push service trouble).
 async function sendPush(subId, payload, options = TIMER_PUSH) {
   if (!hasSub(subId)) return;
   const sub = pushState.subs[subId];
   try {
-    await webpush.sendNotification(sub.subscription, JSON.stringify(payload), options);
+    await webpush.sendNotification(sub.subscription, JSON.stringify(payload), { timeout: PUSH_TIMEOUT, ...options });
   } catch (err) {
     log('Push failed', err.statusCode || '', err.body || err.message);
     if (err.statusCode === 404 || err.statusCode === 410) {
       delete pushState.subs[subId];
       cancelJobs(subId);
-      await exclusive(() => writeJSON(pushFile, pushState));
+      // Not saved (disk full)? It's dropped again next time; an uncaught error here would stop the server.
+      await exclusive(() => writeJSON(pushFile, pushState)).catch((e) => log('Could not save push.json', e.message));
     }
+    return !err.statusCode || err.statusCode === 429 || err.statusCode >= 500;
   }
 }
 
@@ -171,7 +223,10 @@ function schedule(subId, list) {
 
 const REMINDER_GRACE = 24 * 3600 * 1000; // send at most this late (e.g. after downtime)
 const LEDGER_KEEP = 30 * 24 * 3600 * 1000;
-const MAX_TIMEOUT = 2 ** 31 - 1;
+// Look at the clock at least this often: a Pi has no clock battery, so after a power cut the time
+// can jump forward by hours once the network is up, and a long timer would fire that much late.
+const MAX_TIMEOUT = 60_000;
+const REMINDER_RETRY = [15, 30, 60, 120, 300, 900, 1800, 3600, 7200].map((s) => s * 1000);
 const pending = new Map(); // noteId -> { at, title }
 let sentReminders = {}; // "<noteId>:<at>" -> sent/handled epoch ms (persisted in reminders.json)
 let reminderTimer = null;
@@ -231,16 +286,32 @@ async function fireReminders() {
     if (!(now - t < LEDGER_KEEP)) delete sentReminders[k];
   }
   // Record before sending: a crash mid-send loses one alert rather than repeating it.
-  await exclusive(() => writeJSON(remindersFile, sentReminders));
+  // If it can't be recorded (disk full), send anyway: a possible repeat beats a lost reminder.
+  await exclusive(() => writeJSON(remindersFile, sentReminders)).catch((err) => log('Could not save reminders.json', err.message));
   for (const [id, p] of due) {
     if (now - p.at > REMINDER_GRACE) { log(`Reminder ${id} skipped (over 24 h overdue)`); continue; }
     const subs = Object.keys(pushState.subs);
     if (!subs.length) { log(`Reminder ${id} handled, no push subscriptions`); continue; }
-    const payload = { title: 'Reminder', body: p.title || 'Untitled note', tag: `bn-reminder-${id}`, url: `./#note/${id}` };
-    const options = { TTL: 21600, urgency: 'high', topic: reminderTopic(id) };
-    await Promise.all(subs.map((subId) => sendPush(subId, payload, options)));
-    log(`Reminder ${id} sent to ${subs.length} subscription(s)`);
+    await deliverReminder(id, p, subs);
   }
+}
+
+// Subscriptions that couldn't be reached (e.g. just booted, network not up yet) are tried again later.
+async function deliverReminder(id, p, subs, attempt = 0) {
+  const payload = { title: 'Reminder', body: p.title || 'Untitled note', tag: `bn-reminder-${id}`, url: `./#note/${id}` };
+  const options = { TTL: 21600, urgency: 'high', topic: reminderTopic(id) };
+  const failed = [];
+  await Promise.all(subs.map(async (subId) => { if (await sendPush(subId, payload, options)) failed.push(subId); }));
+  log(`Reminder ${id} sent to ${subs.length - failed.length} of ${subs.length} subscription(s)`);
+  if (!failed.length || attempt >= REMINDER_RETRY.length) return;
+  setTimeout(async () => {
+    try {
+      // Skip it if the note was deleted, trashed, ticked off or rescheduled in the meantime.
+      const note = JSON.parse(await fs.readFile(recordPath('notes', id), 'utf8'));
+      if (note.trashed === true || note.reminder?.at !== p.at || note.reminder.done === true) return;
+      await deliverReminder(id, p, failed, attempt + 1);
+    } catch (err) { if (err.code !== 'ENOENT') log('Reminder retry failed', err.message); }
+  }, REMINDER_RETRY[attempt]);
 }
 
 // Startup: build `pending` from the notes on disk. Runs inside exclusive() so a sync can't
@@ -354,8 +425,13 @@ async function handle(req, res) {
   const body = await readBody(req);
   if (!body || typeof body !== 'object') return send(res, 400, { error: 'expected a JSON object' });
   switch (route) {
-    case '/sync':
-      return send(res, 200, await sync(body));
+    case '/sync': {
+      const result = await sync(body);
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      return pipeline(Readable.from(syncResponse(result), { highWaterMark: 1 }), res, (err) => {
+        if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') log('Sync response error', err.message);
+      });
+    }
     case '/push/subscribe': {
       const s = body.subscription;
       const str = (v) => typeof v === 'string' && v.length > 0 && v.length <= 2048;

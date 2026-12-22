@@ -60,7 +60,7 @@ docker compose logs -f             # Ctrl+C to stop following
 
 Open `http://pi.local:8080` (or `http://<pi-ip>:8080`) on any device at home. The sidebar shows
 **Synced** (with a cloud icon) when it's connected to the Pi. On a phone, look for the small sync chip in the top bar.
-Other states you may see: **Saved on device**, **Not synced** or **Sync error** (changes are kept on the device and sync later).
+Other states you may see: **Offline**, **Not connected** or **Sync error** (changes are saved on the device and sync later).
 
 > Over plain `http://` on your LAN, notes, workouts and sync all work. Offline mode,
 > installing to the iPhone Home Screen, and Apple Watch alerts need **HTTPS**. Phase 3 adds it.
@@ -77,7 +77,7 @@ choose, and your listening position syncs, so you can stop on your phone and car
    ```bash
    mkdir -p ~/audiobooks
    # from another computer:
-   scp -r "Some Author/Some Book" <user>@pi.local:~/audiobooks/Some\ Author/
+   scp -r "Some Author" <user>@pi.local:~/audiobooks/
    ```
 2. Set the path in `.env` (`BN_AUDIOBOOKS=/home/<user>/audiobooks`), then `docker compose up -d`.
    The folder is mounted read-only. BetterNotes never changes your files.
@@ -180,6 +180,7 @@ You can also download a full JSON backup from inside the app (**⬇ Backup**), w
 **Update BetterNotes:**
 ```bash
 cd ~/BetterNotes && git pull && docker compose up -d --build
+docker image prune -f && docker builder prune -f    # remove old app versions, or the SD card fills up
 ```
 
 **Keep the Pi patched:** `sudo apt update && sudo apt full-upgrade -y` monthly, or install
@@ -241,9 +242,9 @@ copy for your own apps: static files + JSON-file storage + sync + push.
 | A book doesn't show up | Check it's inside `BN_AUDIOBOOKS`, press **Refresh**, and look for `Audiobooks: N found` in `docker compose logs`. |
 | Book shows but won't play | The browser may not support the format (see Audiobooks above). Convert it to MP3 or M4B. |
 | Container keeps restarting | `docker compose logs betternotes`. |
-| Start over with empty server data | `docker compose down -v` (deletes the volume! back up first). Devices re-upload their local data on next sync. |
+| Start over with empty server data | Back up first, this deletes the notes on the Pi: `docker compose rm -sf betternotes && docker volume rm betternotes_betternotes-data && docker compose up -d`. (Not `docker compose down -v`: that also deletes Pi-hole's settings.) Devices re-upload their local data on next sync. |
 
-Server settings (environment variables): `PORT`, `DATA_DIR`, `AUDIOBOOKS_DIR`, `BN_TOKEN`, `BN_NAME`, `VAPID_SUBJECT`, `TZ`.
+Server settings (environment variables): `PORT`, `DATA_DIR`, `PUBLIC_DIR`, `AUDIOBOOKS_DIR`, `BN_TOKEN`, `BN_NAME`, `VAPID_SUBJECT`, `TZ`.
 In Docker, set `BN_AUDIOBOOKS` in `.env` (the folder on the Pi); it's mounted read-only at `/audiobooks` inside the container.
 For a USB stick, `BN_AUDIOBOOKS_SUBDIR` and `BN_AUDIOBOOKS_PROPAGATION` are set too (see PI-3B-SETUP.md section 13); Compose then sets
 `AUDIOBOOKS_DIR=/audiobooks/<BN_AUDIOBOOKS_SUBDIR>`.

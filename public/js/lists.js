@@ -350,27 +350,85 @@ export function enterOnEmptyItem(root) {
   if (!sel.rangeCount || !sel.isCollapsed) return false;
   const li = itemOf(sel.anchorNode, root);
   if (!li || !isEmptyItem(li)) return false;
-  const list = li.parentNode;
-  const doc = root.ownerDocument;
-  const parentItem = list.parentNode?.tagName === 'LI' && root.contains(list.parentNode) ? list.parentNode : null;
-  let caretIn;
-  if (parentItem) {
-    // Out one level: after the parent item, taking the items below it along as its children.
-    const rest = splitAfter(li);
-    li.removeAttribute('data-checked');
-    parentItem.after(li);
-    if (rest) li.appendChild(rest);
-    dropIfEmpty(list);
-    caretIn = li;
-  } else {
-    caretIn = unlistItem(li);
-  }
-  const r = doc.createRange();
+  li.removeAttribute('data-checked');
+  const caretIn = outdentItem(li, root) ? li : unlistItem(li);
+  const r = root.ownerDocument.createRange();
   r.setStart(caretIn, 0);
   r.collapse(true);
   sel.removeAllRanges();
   sel.addRange(r);
   return true;
+}
+
+/**
+ * Move a nested item out one level: after its parent item, taking the items below it along as its
+ * children. Returns false for a top-level item.
+ */
+function outdentItem(li, root) {
+  const list = li.parentNode;
+  const outer = list.parentNode;
+  if (!root.contains(outer) || outer === root || !(outer.tagName === 'LI' || isList(outer))) return false;
+  const rest = splitAfter(li);
+  if (outer.tagName === 'LI') {
+    outer.after(li);
+    if (rest) { li.appendChild(rest); mergeAround(rest); }
+  } else {
+    list.after(li); // a list directly inside a list (older notes, pasted text): rest stays after it
+  }
+  if (listKind(li.parentNode) !== 'check') li.removeAttribute('data-checked');
+  dropIfEmpty(list);
+  return true;
+}
+
+/** Nest an item under the one before it, in the same kind of list. False for a list's first item. */
+function indentItem(li) {
+  const list = li.parentNode;
+  const prev = li.previousElementSibling;
+  if (!prev) return false;
+  let sub = isList(prev) ? prev : prev.lastElementChild;
+  if (!isList(sub) || listKind(sub) !== listKind(list)) {
+    sub = makeList(li.ownerDocument, listKind(list));
+    prev.appendChild(sub);
+  }
+  sub.appendChild(li);
+  return true;
+}
+
+/**
+ * Tab / Shift+Tab (and Indent / Outdent) on the selected list items. Outdenting a top-level item
+ * takes it out of the list. Returns true when something changed.
+ */
+export function indentList(root, out = false) {
+  return keepSelection(root, (range) => {
+    if (!range || !root.contains(range.startContainer)) return false;
+    const all = linesIn(range, root, false).filter((l) => l.tagName === 'LI');
+    // An item's nested items move with it.
+    const items = all.filter((li) => !all.some((x) => x !== li && x.contains(li)));
+    const stuck = new Set();
+    let changed = false;
+    for (const li of items) {
+      if (out) { if (!outdentItem(li, root)) unlistItem(li); changed = true; }
+      // The first item has nothing to go under; the selected ones right after it stay beside it.
+      else if (stuck.has(li.previousElementSibling) || !indentItem(li)) stuck.add(li);
+      else changed = true;
+    }
+    return changed;
+  });
+}
+
+/**
+ * Before Enter: the first line typed in a new note is loose text in the editor, and Enter would
+ * split off a <p> after it (or inside it). Make that line a <p> first. Call from beforeinput.
+ */
+export function wrapLooseLine(root) {
+  ensureLine(root);
+  keepSelection(root, (range) => {
+    if (!range || !root.contains(range.startContainer)) return;
+    let n = pointNode(range.startContainer, range.startOffset, true);
+    if (n === root) return;
+    while (n.parentNode !== root) n = n.parentNode;
+    if (!isBlock(n)) wrapRun(n, root);
+  });
 }
 
 /** After the browser split a checklist item with Enter, the new empty item starts unticked. */

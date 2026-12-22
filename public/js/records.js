@@ -13,7 +13,8 @@
 //
 // Units: sets hold plain numbers, typed in whatever unit Settings had at the time. Workouts
 // finished from this version on carry `unit` ('lb' or 'kg'; distance is mi or km with it), and
-// their numbers are converted to the current setting here. Older workouts have no unit. They
+// their numbers are converted to the current setting here. A set typed after Settings changed
+// mid-workout carries its own `unit`. Older workouts have no unit. They
 // are taken to be in the unit of the oldest workout that has one (the setting when this version
 // arrived), or, before any workout has one, in the current unit, as the rest of the app shows them.
 
@@ -46,7 +47,26 @@ export const LABELS = {
 
 const num = (v) => (v === '' || v == null || isNaN(+v) ? null : +v);
 const EPS = 1e-6;
-const better = (k, a, b) => (b == null ? a != null : a != null && (LOWER.has(k) ? a < b - EPS : a > b + EPS));
+const better = (k, a, b, tol = EPS) => (b == null ? a != null : a != null && (LOWER.has(k) ? a < b - tol : a > b + tol));
+
+/** Suggestions converted from the other unit are rounded to these decimals (js/workouts.js inUnit). */
+export const HINT_DEC = { w: 1, d: 2 };
+const HALF = { w: 0.5 / 10 ** HINT_DEC.w, d: 0.5 / 10 ** HINT_DEC.d };
+/** How much of a set's value may be that rounding: half a step, in the unit the set was logged in. */
+function rounding(k, v, f) {
+  const w = HALF.w * f.w;
+  if (k === 'heavy') return w;
+  if (k === 'vol') return w * v.reps;
+  if (k === 'e1rm') return epley(w, v.reps);
+  if (k === 'dist') return HALF.d * f.d;
+  if (k === 'pace') return v.dist > HALF.d * f.d ? v.mins / (v.dist - HALF.d * f.d) - v.pace : 0;
+  return 0;
+}
+/**
+ * Does best `a` ({ v, u: unit logged in, tol }) beat the earlier `b`? Logged in different units,
+ * a difference that is only the rounding of the converted suggestion doesn't count.
+ */
+const beats = (k, a, b) => better(k, a?.v, b?.v, a && b && a.u !== b.u ? a.tol + EPS : EPS);
 
 /**
  * Estimated one-rep max (Epley): w × (1 + reps / 30), for 1–12 reps; past 12 it isn't
@@ -93,16 +113,19 @@ export function setValues(s, type, f = { w: 1, d: 1 }) {
   return v;
 }
 
+/** The unit a workout's numbers are in; null if it was never noted (then: the current one). */
+const loggedUnit = (w, legacyUnit) => w.unit || (w.endedAt ? legacyUnit : null);
+
 /**
  * One workout's sets of one exercise (every entry of it), with the best of each kind.
  * `sets` are the done sets; `best[k]` = { v, i } (i: index into sets, -1 for workout-level).
  */
 export function session(w, exId, type, unit, legacyUnit = null) {
-  const f = factors(w.endedAt ? w.unit || legacyUnit : null, unit);
+  const from = loggedUnit(w, legacyUnit) || unit;
   const sets = [];
   for (const e of w.entries || []) {
     if (e.exerciseId !== exId) continue;
-    for (const s of e.sets || []) if (s.done) sets.push({ s, v: setValues(s, type, f) });
+    for (const s of e.sets || []) if (s.done) { const u = s.unit || from; const f = factors(u, unit); sets.push({ s, u, f, v: setValues(s, type, f) }); }
   }
   if (!sets.length) return null;
   const best = {};
@@ -112,7 +135,11 @@ export function session(w, exId, type, unit, legacyUnit = null) {
       if (t > 0) best.total = { v: t, i: -1 };
       continue;
     }
-    sets.forEach((x, i) => { if (better(k, x.v[k], best[k]?.v)) best[k] = { v: x.v[k], i }; });
+    sets.forEach((x, i) => {
+      if (x.v[k] == null) return;
+      const a = { v: x.v[k], i, u: x.u, tol: rounding(k, x.v, x.f) };
+      if (beats(k, a, best[k])) best[k] = a;
+    });
   }
   return { id: w.id, date: w.startedAt || 0, sets, best };
 }
@@ -175,7 +202,7 @@ export function createRecords({ getWorkouts, typeOf, unit }) {
       before.push({ ...records });
       for (const k of kinds) {
         const b = x.best[k];
-        if (b && better(k, b.v, records[k]?.v)) records[k] = { v: b.v, date: x.date, id: x.id, set: b.i >= 0 ? x.sets[b.i].v : null };
+        if (b && beats(k, b, records[k])) records[k] = { v: b.v, u: b.u, date: x.date, id: x.id, set: b.i >= 0 ? x.sets[b.i].v : null };
       }
     });
     const out = { exId, type, kinds, sessions, records, before, chart: chartKind(type, sessions) };
@@ -209,15 +236,22 @@ export function createRecords({ getWorkouts, typeOf, unit }) {
       for (const k of KINDS[type] || KINDS.strength) {
         const b = x.best[k];
         if (!b || !prior[k]) continue; // nothing earlier to beat: a first is not a record
-        if (better(k, b.v, prior[k].v)) out.push({ exId, kind: k, v: b.v, setId: WORKOUT_LEVEL.has(k) ? null : x.sets[b.i].s.id, workoutLevel: WORKOUT_LEVEL.has(k) });
+        if (beats(k, b, prior[k])) out.push({ exId, kind: k, v: b.v, setId: WORKOUT_LEVEL.has(k) ? null : x.sets[b.i].s.id, workoutLevel: WORKOUT_LEVEL.has(k) });
       }
     }
     return out;
   }
 
+  /** Factors from the unit set `s` of workout `w` was logged in to the current one. */
+  function unitFactors(w, s) {
+    index();
+    return factors(s.unit || loggedUnit(w, legacy), unit());
+  }
+
   return {
     summary,
     prsIn,
+    unitFactors,
     invalidate() { byEx = null; cache.clear(); },
   };
 }
@@ -287,5 +321,5 @@ export function bestSet(x, kind) {
 export function sessionPRs(sum, i) {
   const x = sum.sessions[i];
   const prior = sum.before[i] || {};
-  return sum.kinds.filter((k) => x.best[k] && prior[k] && better(k, x.best[k].v, prior[k].v));
+  return sum.kinds.filter((k) => x.best[k] && prior[k] && beats(k, x.best[k], prior[k]));
 }

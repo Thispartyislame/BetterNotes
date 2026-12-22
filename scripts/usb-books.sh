@@ -33,6 +33,21 @@ on_error() {
 }
 trap 'on_error "$LINENO" "$?"' ERR
 
+TMP=
+STOPPED=      # 1 while this script has BetterNotes stopped
+on_exit() {
+  [[ -z $TMP ]] || rm -rf "$TMP"
+  [[ -n $STOPPED ]] || return 0
+  # Docker doesn't start a stopped container by itself, not even after a reboot.
+  if docker compose start betternotes >/dev/null 2>&1; then
+    say "BetterNotes was started again." >&2
+  else
+    say "BetterNotes is stopped. Start it with: cd $ROOT && docker compose up -d" >&2
+  fi
+}
+trap on_exit EXIT
+trap 'exit 130' INT TERM HUP
+
 usage() {
   say "Usage: ./scripts/usb-books.sh [/dev/sdXN]"
   say "Mounts your audiobook USB stick read-only at $MNT and points BetterNotes at it."
@@ -161,7 +176,7 @@ fi
 
 # ---- 3. Mount config (/etc/fstab) ------------------------------------------------------------
 LINE="UUID=$UUID $MNT $TYPE $OPTS 0 0"
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d)
 
 # New fstab = old one minus any line mounting $MNT or $OLD_MNT, plus our line.
 awk -v a="$MNT" -v b="$OLD_MNT" '
@@ -192,6 +207,7 @@ if [[ ${#UNMOUNT[@]} -gt 0 ]]; then
   # BetterNotes may be reading from it; stop it briefly (it is started again below).
   if [[ -n $(docker compose ps -q betternotes 2>/dev/null) ]]; then
     say "Stopping BetterNotes for a moment..."
+    STOPPED=1
     docker compose stop betternotes >/dev/null 2>&1 || true
   fi
   mapfile -t UNMOUNT < <(printf '%s\n' "${UNMOUNT[@]}" | sort -u)
@@ -315,6 +331,8 @@ if ! docker compose up -d 2>&1 | tee "$TMP/up.log"; then
     die "'docker compose up -d' failed. See the messages above."
   fi
 fi
+
+STOPPED=
 
 # Wait for the book scan if the container was (re)started; otherwise show its latest lines.
 if grep -Eq 'betternotes.*(Started|Created|Recreated)' "$TMP/up.log" || [[ -n $NOPROP ]]; then

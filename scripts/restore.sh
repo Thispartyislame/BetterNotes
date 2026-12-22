@@ -29,14 +29,17 @@ cd "$(dirname "$0")/.."
 phase=check
 safety=
 partial=
-tmp=$(mktemp -d)
+# Work in backups/, not /tmp: on newer Raspberry Pi OS /tmp is kept in memory, which the Pi 3B is short of.
+mkdir -p backups
+rm -rf backups/.restore-*          # left over if the Pi lost power during an earlier restore
+tmp=$(mktemp -d "$PWD/backups/.restore-XXXXXX")
 
 disk_full_help() {
   cat >&2 <<'EOF'
 The SD card is (nearly) full. See how much space is free with:   df -h ~
 Ways to free some:
-  docker system prune             removes stopped containers, unused images and build cache
-                                  (your notes are in a volume and are NOT removed; answer y)
+  docker image prune -f && docker builder prune -f
+                                  removes old app versions and build leftovers (never your notes)
   ls -lh ~/BetterNotes/backups    then delete old ones you don't need, for example
                                   rm ~/BetterNotes/backups/before-restore-20261201-120000.tar.gz
 Then run this restore again.
@@ -76,7 +79,7 @@ on_exit() {
   esac
 }
 trap on_exit EXIT
-trap 'exit 130' INT TERM
+trap 'exit 130' INT TERM HUP     # HUP: the SSH connection dropped
 
 # fail "what went wrong" "command output": explain, then exit (on_exit restarts the app if needed).
 fail() {
@@ -157,6 +160,12 @@ if ! out=$(tar -xzf "$file" -C "$tmp/new" 2>&1); then
   fail "couldn't unpack '$1'. Nothing was changed; BetterNotes keeps running." "$out"
 fi
 [[ -d $tmp/new/data ]] || { echo "'$1' has no data/ folder inside." >&2; exit 1; }
+# Give the restored server a new identity (it makes one when the field is empty). Devices then treat it as
+# a reset server and upload what they have. Without this they'd skip edits they had already synced once,
+# so anything newer than the backup would stay on that one device while it says "Synced".
+if [[ -f $tmp/new/data/index.json ]]; then
+  sed -i 's/^{"serverId":"[^"]*"/{"serverId":""/' "$tmp/new/data/index.json"
+fi
 
 # 4. Stop the app and save what's on the Pi now. Until step 5, any failure starts the app again.
 #    The safety file is not named betternotes-*, so nightly clean-up never deletes it.
@@ -177,6 +186,7 @@ echo "Saved the current data first: $safety"
 # 5. Empty the data folder, so files saved after the backup don't linger next to the restored ones.
 #    From here on a failure leaves BetterNotes stopped, and on_exit says how to put the old data back.
 phase=emptying
+trap '' HUP     # from here, finish even if the SSH connection drops
 docker compose run --rm --no-deps --user root --entrypoint find betternotes /data -mindepth 1 -delete
 # 6. Copy the backup in. `docker compose cp` writes files as root; give them back to the app's user
 #    ("node"), otherwise the server can't save new notes into the restored folders.

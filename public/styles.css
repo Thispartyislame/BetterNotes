@@ -535,6 +535,8 @@ body:has(.modal:not([hidden])) .toast-region { top: calc(env(safe-area-inset-top
 .wk-page { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
 .wk-page p, .watch-card p, .empty-card p { text-wrap: pretty; }
 .visually-hidden { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* Below the full-height app, its 1px would make the whole page scroll. */
+body > .visually-hidden { top: 0; }
 #wkTopTitle, #bkTopTitle { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wk-topbar .bar-title { flex-direction: row; align-items: center; justify-content: flex-start; gap: 2px; min-height: 44px; }
 .wk-h1 { font-size: 26px; margin: 0; }

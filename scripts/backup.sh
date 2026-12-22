@@ -34,11 +34,12 @@ fi
 
 stamp=$(date +%Y%m%d-%H%M%S)
 name="betternotes-$stamp.tar.gz"
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp" backups/.partial-*.tar.gz backups/.latest.*.tmp' EXIT
-docker compose cp betternotes:/data "$tmp/data"
+trap 'rm -f backups/.partial-*.tar.gz backups/.latest.*.tmp' EXIT
 # Write under a temporary name first, so a half-written file never looks like a backup.
-tar -czf "backups/.partial-$stamp.tar.gz" -C "$tmp" data
+# "cp ... -" streams a tar of data/, so no uncompressed copy is needed in /tmp (which newer
+# Raspberry Pi OS keeps in memory) or on the SD card.
+docker compose cp betternotes:/data - | gzip > "backups/.partial-$stamp.tar.gz"
+tar -tzf "backups/.partial-$stamp.tar.gz" >/dev/null     # complete and readable?
 mv -f "backups/.partial-$stamp.tar.gz" "backups/$name"
 
 # Stable names for the PC to fetch. Hard link = same file, no extra space on the SD card.
@@ -55,5 +56,5 @@ count=$(find backups -maxdepth 1 -type f -name 'betternotes-*.tar.gz' | wc -l)
 echo "$(date '+%Y-%m-%d %H:%M:%S') Saved backups/$name ($size, $count kept, newest $keep are kept)"
 free_mb=$(df -Pm backups | awk 'NR==2 {print $4}')
 if [[ -n $free_mb && $free_mb -lt 300 ]]; then
-  echo "$(date '+%Y-%m-%d %H:%M:%S') WARNING: only ${free_mb} MB free on the SD card." >&2
+  echo "$(date '+%Y-%m-%d %H:%M:%S') WARNING: only ${free_mb} MB free on the SD card. Free some with: docker image prune -f && docker builder prune -f" >&2
 fi

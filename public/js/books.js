@@ -87,8 +87,14 @@ export function initBooks(ctx) {
   const coverUrls = new Map(); // device book id -> object URL
   let cur = null; // { book, track, nav }
   let dismissed = false; // closed (or removed) on purpose: don't bring another book back until one is opened
-  let objectUrl = null;
+  let objectUrl = null; // the blob URL the player is using, if any
   let pendingSeek = null;
+  let loadSeq = 0; // bumped by every loadTrack: a slower, older load finds out and gives up
+  let loadedSeq = 0; // the load the player's current src belongs to
+  const loading = () => loadSeq !== loadedSeq; // waiting for a file from IndexedDB; the player still has the old one
+  let objectKey = ''; // the file objectUrl belongs to
+  const ready = new Map(); // file key -> blob URL of the files around this one, made early so a car or lock screen button can switch without waiting
+  let untouched = false; // the position was only restored, not listened to or moved: nothing to save
   let lastSave = 0;
   let lastLocalSave = 0;
   let pausedAt = 0;
@@ -159,15 +165,21 @@ export function initBooks(ctx) {
   }
 
   /** Durations we know: from the file's metadata or learned while playing. */
-  const durations = (b, p = prog(b.id)) => b.tracks.map((t, i) => t.duration || p?.durations?.[i] || 0);
+  const durations = (b, p = prog(b.id)) => b.tracks.map((t, i) => t.duration || p?.durations?.[i] || (cur?.book.id === b.id && cur.learned[i]) || 0);
+
+  /** "001" (or nothing) says little on its own: "Chapter 1", or "Part 1" for a file. */
+  const navTitle = (title, word, n) => {
+    const t = (title || '').trim();
+    return !t ? `${word} ${n}` : /^\d{1,3}$/.test(t) ? `${word} ${Number(t)}` : t;
+  };
 
   function buildNav(b) {
     const durs = durations(b);
     const nav = [];
     b.tracks.forEach((t, i) => {
       if (t.chapters?.length) {
-        t.chapters.forEach((c, j) => nav.push({ track: i, start: c.start, end: t.chapters[j + 1]?.start ?? (durs[i] || null), title: c.title || `Chapter ${j + 1}` }));
-      } else nav.push({ track: i, start: 0, end: durs[i] || null, title: t.name || `Part ${i + 1}` });
+        t.chapters.forEach((c, j) => nav.push({ track: i, start: c.start, end: t.chapters[j + 1]?.start ?? (durs[i] || null), title: navTitle(c.title, 'Chapter', j + 1) }));
+      } else nav.push({ track: i, start: 0, end: durs[i] || null, title: navTitle(t.name, 'Part', i + 1) });
     });
     return nav;
   }
@@ -209,6 +221,7 @@ export function initBooks(ctx) {
       bs.pi = res.books.map((b) => ({ ...b, source: 'pi' }));
       bs.piState = 'ok';
       bs.piError = '';
+      refreshCurrent();
       try { ls.set('bn.piBooks', JSON.stringify(bs.pi)); } catch { /* too big: fine */ }
     } catch (err) {
       // fetch() rejects with a TypeError when the connection fails: that's "not reachable", not an error.
@@ -216,6 +229,16 @@ export function initBooks(ctx) {
       bs.piState = 'error';
       bs.piError = err.message;
     }
+  }
+
+  /** The server read the open book's files again (new chapters, a corrected title): use the new details. */
+  function refreshCurrent() {
+    const b = cur?.book.source === 'pi' && bs.pi.find((x) => x.id === cur.book.id);
+    if (!b || b.tracks.length !== cur.book.tracks.length) return;
+    cur.book = b;
+    cur.nav = buildNav(b);
+    stripKey = '';
+    nowPlaying();
   }
 
   async function reload({ pi = false } = {}) {
@@ -233,10 +256,11 @@ export function initBooks(ctx) {
     }
     // Another device moved on while we sit paused: follow it. Only for saves newer than our
     // own last one, and never while a track is still loading.
-    if (cur && audio.paused && pendingSeek == null) {
+    if (cur && audio.paused && pendingSeek == null && !loading()) {
       const p = prog(cur.book.id);
       if (p && !p.finished && p.updatedAt > lastLocalSave + 1000 && (p.track !== cur.track || Math.abs((p.pos || 0) - audio.currentTime) > 2)) {
         lastLocalSave = p.updatedAt;
+        untouched = true; // theirs, not ours to save again
         if (p.track !== cur.track) await loadTrack(p.track, p.pos, false);
         else audio.currentTime = p.pos || 0;
       }
@@ -269,69 +293,142 @@ export function initBooks(ctx) {
   }
 
   /* ---------- playback ---------- */
+  // iOS only lets a page start audio from the lock screen, CarPlay or a headset while it handles
+  // that button press, and may suspend it as soon as nothing plays. So starting, and moving on to
+  // the next file, must set the source and call audio.play() without awaiting anything first.
+
+  /** Is this file on the device (its URL has to be made from IndexedDB)? If not, it's streamed. */
+  const isLocal = (b, i) => b.source !== 'pi' || (dl.hasTrack(b.id, i) && !dropping.has(b.id));
+  const streamUrl = (b, i) => `api/books/${b.id}/${i}${tokenQ()}`;
+  const trackKey = (b, i) => `${b.id}:${i}`;
+
   async function srcFor(b, i) {
     if (b.source === 'pi') {
       // A downloaded copy plays from the device even when the server is there: faster, no data.
-      if (dl.hasTrack(b.id, i) && !dropping.has(b.id)) {
-        const blob = await dl.trackBlob(b.id, i).catch(() => null);
-        if (blob) return (objectUrl = URL.createObjectURL(blob));
-      }
-      return `api/books/${b.id}/${i}${tokenQ()}`;
+      const blob = isLocal(b, i) ? await dl.trackBlob(b.id, i).catch(() => null) : null;
+      return blob ? URL.createObjectURL(blob) : streamUrl(b, i);
     }
-    const rec = await db.local.get('localfiles', `${b.id}:${i}`);
+    const rec = await db.local.get('localfiles', trackKey(b, i));
     if (!rec) throw new Error('This file is missing from this device.');
-    return (objectUrl = URL.createObjectURL(rec.blob));
+    return URL.createObjectURL(rec.blob);
+  }
+  const dropUrl = (url) => { if (url?.startsWith('blob:')) URL.revokeObjectURL(url); };
+
+  /** The source if it's known right now, without waiting; null when it must come from IndexedDB. */
+  function srcNow(b, i) {
+    if (!isLocal(b, i)) return streamUrl(b, i);
+    const key = trackKey(b, i);
+    const url = ready.get(key) || null;
+    ready.delete(key); // the player owns it now
+    return url;
+  }
+
+  function forgetReady() {
+    ready.forEach(dropUrl);
+    ready.clear();
+  }
+
+  /**
+   * The files a button may ask for next: two either way (a quick second press comes before more can
+   * be made ready), and on the last file the first one, because Play after the end starts over.
+   */
+  function nearby() {
+    if (!cur) return [];
+    const { book: b, track: t } = cur;
+    const last = b.tracks.length - 1;
+    return [...new Set([t + 1, t - 1, t + 2, t - 2, ...(t === last ? [0] : [])])].filter((i) => i >= 0 && i <= last && i !== t && isLocal(b, i));
+  }
+  const isNearby = (key) => nearby().some((i) => trackKey(cur.book, i) === key);
+
+  /** Have the nearby files' URLs ready (references to the stored files: no audio is read here). */
+  const preparing = new Set();
+  function prepareNearby() {
+    for (const [key, url] of ready) if (!isNearby(key)) { dropUrl(url); ready.delete(key); }
+    for (const i of nearby()) prepareFile(cur.book, i);
+  }
+  async function prepareFile(b, i) {
+    const key = trackKey(b, i);
+    if (ready.has(key) || preparing.has(key)) return;
+    preparing.add(key);
+    const url = await srcFor(b, i).catch(() => null);
+    preparing.delete(key);
+    if (!url?.startsWith('blob:')) return;
+    // Things may have moved on meanwhile.
+    if (ready.has(key) || !isNearby(key)) return dropUrl(url);
+    ready.set(key, url);
   }
 
   async function loadTrack(i, pos = 0, play = true) {
     if (!cur) return;
-    i = Math.max(0, Math.min(i, cur.book.tracks.length - 1));
+    const seq = ++loadSeq;
+    const b = cur.book;
+    i = Math.max(0, Math.min(i, b.tracks.length - 1));
     cur.track = i;
     pendingSeek = pos;
-    wantPlay = play;
-    // Revoke the previous object URL only once the player has moved off it, or it may still
-    // ask for a range of the old file (ERR_FILE_NOT_FOUND).
-    const prevUrl = objectUrl;
-    // Nothing to stream from: don't point the player at a URL that can only fail. Play asks again.
-    if (needsServer(cur.book) && !dl.hasTrack(cur.book.id, i)) {
-      audio.removeAttribute('src');
-      audio.load();
-      if (prevUrl) { URL.revokeObjectURL(prevUrl); objectUrl = null; }
-      if (play) toast(NEEDS_SERVER_MSG, 5000);
-      updateMediaSession();
+    pausedAt = 0; // the pause belonged to the previous spot: no auto-rewind here
+    wantPlay = play; // Play or Pause pressed while this loads changes it
+    // Only restoring, with nothing to stream from: don't point the player at a URL that can only
+    // fail. Pressing play does try: "offline" is only what we knew last time.
+    if (!play && needsServer(b) && !dl.hasTrack(b.id, i)) {
+      setSource(null, seq);
+      nowPlaying();
       renderDynamic();
       return;
     }
-    objectUrl = null;
-    try {
-      audio.src = await srcFor(cur.book, i);
-      if (prevUrl && prevUrl !== objectUrl) URL.revokeObjectURL(prevUrl);
-    } catch (err) {
-      objectUrl = prevUrl;
-      // pendingSeek stays set, so the next press of Play retries from the same spot.
-      audio.removeAttribute('src');
-      toast(err.message, 4000);
-      renderDynamic();
-      return;
+    let url = srcNow(b, i);
+    if (!url) {
+      if (!play) audio.pause();
+      nowPlaying();
+      try {
+        url = await srcFor(b, i);
+      } catch (err) {
+        if (seq !== loadSeq) return;
+        // pendingSeek stays set, so the next press of Play retries from the same spot.
+        setSource(null, seq);
+        toast(err.message, 4000);
+        nowPlaying();
+        renderDynamic();
+        return;
+      }
+      if (seq !== loadSeq) return dropUrl(url);
     }
-    audio.defaultPlaybackRate = audio.playbackRate = prog(cur.book.id)?.speed || 1;
-    audio.load();
-    audio.defaultPlaybackRate = audio.playbackRate = prog(cur.book.id)?.speed || 1;
-    if (play) playNow();
-    updateMediaSession();
+    setSource(url, seq);
+    if (wantPlay) startAudio();
+    prepareNearby();
+    nowPlaying();
     renderDynamic();
+  }
+
+  /** Point the player at `url` (null: at nothing). */
+  function setSource(url, seq) {
+    const prev = objectUrl;
+    const prevKey = objectKey;
+    objectUrl = url?.startsWith('blob:') ? url : null;
+    objectKey = objectUrl ? trackKey(cur.book, cur.track) : '';
+    const rate = prog(cur?.book.id)?.speed || 1;
+    audio.defaultPlaybackRate = rate;
+    if (url) audio.src = url;
+    else audio.removeAttribute('src');
+    audio.load();
+    audio.playbackRate = rate;
+    loadedSeq = seq;
+    // Revoke the previous object URL only once the player has moved off it, or it may still
+    // ask for a range of the old file (ERR_FILE_NOT_FOUND). A file one press away keeps its URL.
+    if (!prev || prev === objectUrl) return;
+    if (isNearby(prevKey) && !ready.has(prevKey)) ready.set(prevKey, prev);
+    else dropUrl(prev);
   }
 
   async function open(b, { play = true, show = true } = {}) {
     dismissed = false;
     if (cur?.book.id === b.id) {
       if (show) showView('listen');
-      if (play && audio.paused) playNow();
+      if (play) resume();
       return;
     }
     if (cur) saveProgress(true);
     const p = prog(b.id);
-    cur = { book: b, track: 0, nav: buildNav(b) };
+    cur = { book: b, track: 0, nav: buildNav(b), learned: [] }; // learned: file lengths, until they're saved
     // What we're restoring counts as already seen, so it isn't mistaken for another device's update.
     lastLocalSave = Math.max(lastLocalSave, p?.updatedAt || 0);
     ls.set('bn.bookLast', b.id);
@@ -339,21 +436,53 @@ export function initBooks(ctx) {
     const track = p && !p.finished ? p.track || 0 : 0;
     if (p?.lastPlayedAt && Date.now() - p.lastPlayedAt > AUTO_REWIND_AFTER) pos = Math.max(0, pos - AUTO_REWIND);
     if (p?.finished && play) setProgress(b, { finished: false, track: 0, pos: 0 });
+    untouched = !play;
     await loadTrack(track, pos, play);
     if (show) showView('listen');
     else render();
   }
 
-  function playNow() {
+  /** Start the player. No await before audio.play() (see the top of this section). */
+  function startAudio() {
     wantPlay = true;
-    if (pausedAt && Date.now() - pausedAt > AUTO_REWIND_AFTER && pendingSeek == null) audio.currentTime = Math.max(0, audio.currentTime - AUTO_REWIND);
-    audio.play().catch((err) => {
+    const rewind = pausedAt && pendingSeek == null && Date.now() - pausedAt > AUTO_REWIND_AFTER;
+    pausedAt = 0;
+    setAudioSession('playback');
+    const started = audio.play();
+    if (rewind) audio.currentTime = Math.max(0, audio.currentTime - AUTO_REWIND);
+    started?.catch((err) => {
+      nowPlaying();
       if (err.name === 'AbortError') return;
       // A failed load also fires the element's 'error' event, which explains it (playError below).
       if (err.name === 'NotSupportedError' || audio.error) return;
       toast(err.name === 'NotAllowedError' ? 'Tap play to start listening.' : 'Couldn’t start playing. Try again.', 4000);
     });
   }
+
+  /** Play. Safe to call when already playing: it never pauses (the car may repeat the command). */
+  function resume() {
+    if (!cur) return;
+    wantPlay = true;
+    if (loading()) return nowPlaying(); // starts as soon as the file is there
+    // A sleep timer that ran out while paused has done its job: don't stop the book again.
+    if (audio.paused && sleep?.until && Date.now() >= sleep.until) { clearInterval(sleepTick); sleep = null; }
+    // The whole book was finished: start it over, not just its last file.
+    if (audio.ended && prog(cur.book.id)?.finished && cur.track > 0) return loadTrack(0, 0, true);
+    // Nothing loaded yet, or the last load failed (e.g. home server was unreachable): try again.
+    if (!audio.getAttribute('src') || audio.error) return loadTrack(cur.track, position(), true);
+    startAudio();
+  }
+
+  /** Pause. Safe to call when already paused; also stops a file that is still loading from starting. */
+  function pause() {
+    wantPlay = false;
+    audio.pause();
+    nowPlaying();
+  }
+
+  /** Playing, or about to as soon as the file is loaded. */
+  const isGoing = () => (loading() ? wantPlay : !audio.paused && !audio.error);
+  const togglePlay = () => (isGoing() ? pause() : resume());
 
   /** Say why a book can't play, in plain words. Checks whether the home server is reachable. */
   let lastPlayError = 0;
@@ -381,36 +510,33 @@ export function initBooks(ctx) {
     renderDynamic();
   }
 
-  async function togglePlay() {
-    if (!cur) return;
-    // Not downloaded and the server was unreachable: look again before saying so.
-    if (needsServer(cur.book) && !audio.getAttribute('src')) {
-      await loadPi({ recheck: true });
-      update();
-    }
-    // Nothing loaded yet, or the last load failed (e.g. home server was unreachable): try again.
-    if (!audio.getAttribute('src') || audio.error) return loadTrack(cur.track, position(), true);
-    if (audio.paused) playNow();
-    else audio.pause();
-  }
-
-  const position = () => (pendingSeek != null ? pendingSeek : audio.currentTime || 0);
+  let lastPos = 0;
+  const position = () => {
+    if (pendingSeek != null) return pendingSeek;
+    // A player that lost its file reports 0: keep the spot we were at, rather than save 0.
+    return audio.readyState ? (lastPos = audio.currentTime) : lastPos;
+  };
+  /** Length of the current file; NaN until known (the player may still hold the previous one). */
+  const fileLength = () => (loading() ? NaN : audio.duration);
 
   function seekTo(t) {
     if (!cur) return;
-    const dur = audio.duration;
+    const dur = fileLength();
+    untouched = false;
     if (t < 0 && cur.track > 0) {
       // Skipping back past the start of a track goes into the previous one.
       const prevDur = durations(cur.book)[cur.track - 1];
-      return loadTrack(cur.track - 1, prevDur ? Math.max(0, prevDur + t) : 0, !audio.paused);
+      return loadTrack(cur.track - 1, prevDur ? Math.max(0, prevDur + t) : 0, isGoing());
     }
     if (Number.isFinite(dur) && t >= dur) {
-      if (cur.track < cur.book.tracks.length - 1) return loadTrack(cur.track + 1, Math.min(t - dur, 5), !audio.paused);
+      if (cur.track < cur.book.tracks.length - 1) return loadTrack(cur.track + 1, Math.min(t - dur, 5), isGoing());
       t = dur - 0.5;
     }
     t = Math.max(0, t);
     if (pendingSeek != null) pendingSeek = t;
     else audio.currentTime = t;
+    if (pausedAt) pausedAt = Date.now(); // moved on purpose: play from exactly here
+    nowPlaying();
     renderDynamic();
     saveProgress(true);
   }
@@ -424,20 +550,22 @@ export function initBooks(ctx) {
     return idx === -1 ? cur.nav.findIndex((n) => n.track === cur.track) : idx;
   }
 
-  function goChapter(idx, play = !audio.paused) {
+  function goChapter(idx, play = isGoing()) {
     if (!cur) return;
     const n = cur.nav[idx];
     if (!n) return;
+    untouched = false;
     if (n.track !== cur.track) loadTrack(n.track, n.start, play);
-    else { seekTo(n.start); if (play && audio.paused) playNow(); }
+    else { seekTo(n.start); if (play) resume(); }
   }
   function prevChapter() {
+    if (!cur) return;
     const i = navIndex();
     // Like a CD player: restart this chapter unless we're within 3 s of its start.
     if (i > 0 && position() - cur.nav[i].start < 3) goChapter(i - 1);
     else goChapter(Math.max(i, 0));
   }
-  const nextChapter = () => { const i = navIndex(); if (i < cur.nav.length - 1) goChapter(i + 1); };
+  const nextChapter = () => { const i = navIndex(); if (cur && i < cur.nav.length - 1) goChapter(i + 1); }; // last chapter: stay
 
   function setSpeed(r) {
     audio.defaultPlaybackRate = audio.playbackRate = r;
@@ -460,14 +588,14 @@ export function initBooks(ctx) {
     if (fading) return;
     fading = true;
     const start = audio.volume;
-    let n = 0;
+    const t0 = Date.now(); // by the clock: timers can run slower in the background
     const fade = setInterval(() => {
-      n += 1;
+      const n = (Date.now() - t0) / FADE_MS;
       audio.volume = Math.max(0, start * (1 - n / FADE_STEPS));
       const done = n >= FADE_STEPS || (at != null && audio.currentTime >= at - 0.05) || audio.paused;
       if (done) {
         clearInterval(fade);
-        audio.pause();
+        pause();
         if (at != null && audio.currentTime > at && pendingSeek == null) audio.currentTime = at;
         audio.volume = start;
         fading = false;
@@ -488,12 +616,14 @@ export function initBooks(ctx) {
   }
 
   function saveProgress(force = false) {
-    if (!cur) return;
+    // A position that was only restored isn't news. Saving it would stamp it as the latest and
+    // overwrite where another device really got to.
+    if (!cur || untouched) return;
     const now = Date.now();
     if (!force && now - lastSave < SAVE_EVERY) return;
     const p = prog(cur.book.id);
     const pos = Math.round(position() * 10) / 10; // the intended spot while a track is still loading
-    if (!audio.getAttribute('src') && p && p.track === cur.track && Math.abs((p.pos || 0) - pos) < 0.5) return; // nothing new
+    if (p && p.track === cur.track && Math.abs((p.pos || 0) - pos) < (audio.getAttribute('src') ? 0.05 : 0.5)) return; // nothing new
     lastSave = now;
     setProgress(cur.book, { track: cur.track, pos, lastPlayedAt: now, startedAt: p?.startedAt || now });
   }
@@ -508,28 +638,46 @@ export function initBooks(ctx) {
   }
 
   /* ---------- audio events ---------- */
+  /** Remember how long this file is, when its tags don't say. Not saved for a book that was only restored. */
+  function learnLength() {
+    const d = fileLength();
+    const i = cur.track;
+    if (!Number.isFinite(d) || cur.book.tracks[i].duration) return;
+    const p = prog(cur.book.id);
+    if (Math.round(p?.durations?.[i] || 0) === Math.round(d)) return;
+    cur.learned[i] = Math.round(d * 10) / 10;
+    if (!untouched) {
+      const durs = [...(p?.durations || [])];
+      durs[i] = cur.learned[i];
+      setProgress(cur.book, { durations: durs });
+    }
+    cur.nav = buildNav(cur.book);
+  }
+
   audio.addEventListener('loadedmetadata', () => {
-    if (!cur) return;
+    if (!cur || loading()) return; // loading: this is still the previous file
     if (pendingSeek != null) {
       const t = Math.min(pendingSeek, Math.max(0, audio.duration - 1));
       pendingSeek = null;
       if (t > 0) audio.currentTime = t;
     }
-    const d = audio.duration;
-    const p = prog(cur.book.id);
-    if (Number.isFinite(d) && !cur.book.tracks[cur.track].duration && Math.round(p?.durations?.[cur.track] || 0) !== Math.round(d)) {
-      const durs = [...(p?.durations || [])];
-      durs[cur.track] = Math.round(d * 10) / 10;
-      setProgress(cur.book, { durations: durs });
-      cur.nav = buildNav(cur.book);
-    }
+    learnLength();
     audio.playbackRate = prog(cur.book.id)?.speed || 1;
+    // It streams, so the home server is back.
+    if (bs.piState === 'offline' && !audio.src.startsWith('blob:')) loadPi({ recheck: true }).then(update);
+    prepareNearby();
+    nowPlaying();
     renderDynamic();
   });
   let raf = 0;
+  let lastPrepare = 0;
   audio.addEventListener('timeupdate', () => {
     if (!raf) raf = requestAnimationFrame(() => { raf = 0; renderDynamic(); });
-    if (sleep?.chapter && cur && !fading) {
+    if (!cur || loading()) return;
+    // The page isn't drawn while the phone is locked, so the lock screen and car follow from here.
+    if (navIndex() !== shown?.idx || (shown.early && position() >= shown.start)) nowPlaying();
+    if (sleep?.until && Date.now() >= sleep.until && !audio.paused) sleepNow();
+    if (sleep?.chapter && !fading) {
       const n = cur.nav[navIndex()];
       const end = n?.end ?? audio.duration;
       // Start the fade early enough that it finishes on the chapter boundary.
@@ -537,66 +685,134 @@ export function initBooks(ctx) {
       if (end && audio.currentTime >= end - lead) sleepNow(end);
     }
     if (!audio.paused) saveProgress();
+    if (Date.now() - lastPrepare > SAVE_EVERY) { lastPrepare = Date.now(); prepareNearby(); } // a file nearby may have just been downloaded
   });
   audio.addEventListener('play', () => {
     pausedAt = 0;
+    untouched = false;
     playedThisSession = true;
+    if (cur && !loading()) learnLength();
     // Listening again to a finished book makes it "in progress" again.
     if (cur && prog(cur.book.id)?.finished) setProgress(cur.book, { finished: false, finishedAt: null });
     refreshCards();
     renderDynamic();
-    updateMediaSession();
+    nowPlaying();
   });
-  audio.addEventListener('pause', () => { pausedAt = Date.now(); saveProgress(true); refreshCards(); renderDynamic(); updateMediaSession(); });
-  audio.addEventListener('seeked', () => saveProgress(true));
-  audio.addEventListener('ratechange', renderDynamic);
+  audio.addEventListener('playing', () => {
+    retried = '';
+    prepareNearby();
+    registerActions(); // iOS can drop them when the audio session changes hands
+    nowPlaying(); // also after buffering, when the shown position had run ahead
+  });
+  // The system pauses the player by itself for a call or another app: wantPlay is left alone, and
+  // Play from the lock screen or car carries on.
+  audio.addEventListener('pause', () => { if (audio.paused) pausedAt = Date.now(); saveProgress(true); refreshCards(); renderDynamic(); nowPlaying(); });
+  audio.addEventListener('seeked', () => { saveProgress(true); nowPlaying(); });
+  audio.addEventListener('durationchange', () => nowPlaying());
+  audio.addEventListener('ratechange', () => { renderDynamic(); nowPlaying(); });
   audio.addEventListener('ended', () => {
-    if (!cur) return;
+    if (!cur || loading()) return;
     // If a sleep timer is stopping at this point, line up the next part but don't play it.
     const stopHere = !!sleep?.chapter || fading;
     if (sleep?.chapter) sleep = null;
     if (cur.track < cur.book.tracks.length - 1) loadTrack(cur.track + 1, 0, !stopHere);
-    else finishBook();
+    else { finishBook(); nowPlaying(); }
   });
+  let retried = '';
   audio.addEventListener('error', () => {
-    if (!cur || !audio.getAttribute('src')) return;
+    if (!cur || loading() || !audio.getAttribute('src') || !audio.error) return;
+    const pos = position();
+    const key = trackKey(cur.book, cur.track);
+    // A blob URL can go stale while iOS keeps the app suspended: make new ones, once.
+    if (objectUrl && retried !== key) { retried = key; forgetReady(); loadTrack(cur.track, pos, !audio.paused); return; }
+    pendingSeek = pos; // Play tries again from here
+    audio.pause(); // a failed player still counts as playing: show, here and in the car, that it stopped
     playError();
+    nowPlaying();
   });
   window.addEventListener('pagehide', () => saveProgress(true));
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveProgress(true); });
 
-  /* ---------- lock screen / headphones / watch ---------- */
-  function updateMediaSession() {
-    if (!('mediaSession' in navigator) || !cur) return;
+  /* ---------- lock screen / headphones / watch / car ---------- */
+  // Title, length and position are those of the chapter, like the player's own slider. Everything
+  // is refreshed from the audio element's events, which keep coming while the phone is locked.
+  const ms = 'mediaSession' in navigator ? navigator.mediaSession : null;
+  let shown = null; // the chapter on the lock screen: { idx, track, start, end, early }
+  let shownMeta = ''; // what the metadata was last set to: setting it again would reload the cover
+
+  function nowPlaying() {
+    if (!ms || !cur) return;
     const b = cur.book;
-    const n = cur.nav[navIndex()];
+    const idx = navIndex();
+    const n = cur.nav[idx];
+    const t = position();
+    const len = fileLength();
+    const end = n.end ?? (Number.isFinite(len) ? len : null);
+    // navIndex() moves on up to 0.5 s early: then set the position again at the real start.
+    shown = { idx, track: cur.track, start: n.start, end, early: t < n.start };
     const art = coverUrl(b);
+    const meta = {
+      title: cur.nav.length > 1 ? n.title : b.title,
+      artist: b.author || '',
+      album: b.title,
+      artwork: art ? [{ src: new URL(art, location.href).href, sizes: '512x512' }] : [{ src: new URL('icon-512.png', location.href).href, sizes: '512x512', type: 'image/png' }],
+    };
+    const key = JSON.stringify(meta);
     try {
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: n && cur.nav.length > 1 ? n.title : b.title,
-        artist: b.author || '',
-        album: b.title,
-        artwork: art ? [{ src: new URL(art, location.href).href, sizes: '512x512' }] : [{ src: new URL('icon-512.png', location.href).href, sizes: '512x512', type: 'image/png' }],
-      });
-      navigator.mediaSession.playbackState = audio.paused ? 'paused' : 'playing';
+      if (key !== shownMeta) { ms.metadata = new MediaMetadata(meta); shownMeta = key; }
+    } catch { /* unsupported */ }
+    // Between two files the player is briefly stopped: that isn't a pause.
+    const between = audio.ended && wantPlay && !sleep?.chapter && !fading && cur.track < b.tracks.length - 1;
+    const going = isGoing() || between;
+    try { ms.playbackState = going ? 'playing' : 'paused'; } catch { /* unsupported */ }
+    setAudioSession(going ? 'playback' : 'auto');
+    try {
+      if (end > n.start) ms.setPositionState({ duration: end - n.start, position: Math.max(0, Math.min(t - n.start, end - n.start)), playbackRate: audio.playbackRate || 1 });
+      else ms.setPositionState(); // length not known yet: better none than the previous chapter's
     } catch { /* unsupported */ }
   }
-  if ('mediaSession' in navigator) {
-    const set = (a, fn) => { try { navigator.mediaSession.setActionHandler(a, fn); } catch { /* unsupported */ } };
-    set('play', () => togglePlay());
-    set('pause', () => audio.pause());
-    set('seekbackward', (d) => skip(-(d.seekOffset || skipBack())));
-    set('seekforward', (d) => skip(d.seekOffset || skipFwd()));
+
+  function clearNowPlaying() {
+    shown = null;
+    shownMeta = '';
+    setAudioSession('auto');
+    if (!ms) return;
+    try { ms.metadata = null; ms.playbackState = 'none'; ms.setPositionState(); } catch { /* unsupported */ }
+  }
+
+  /**
+   * 'playback' while a book plays: keeps going with the phone locked or muted. 'auto' otherwise, so
+   * the workout timer's beeps on their own don't stop music from another app.
+   */
+  function setAudioSession(type) {
+    try { if ('audioSession' in navigator && navigator.audioSession.type !== type) navigator.audioSession.type = type; } catch { /* unsupported */ }
+  }
+
+  /** Move within the chapter on the lock screen. The last bit is left out: it counts as the next chapter. */
+  function seekInChapter(t) {
+    if (!cur || !Number.isFinite(t)) return;
+    if (!shown || shown.track !== cur.track) nowPlaying();
+    const { start, end } = shown;
+    const max = end != null ? Math.max(start, end - 0.6) : Infinity;
+    seekTo(Math.min(max, start + Math.max(0, t)));
+  }
+
+  // iOS sends its own fixed 10 or 15 s with the skip buttons: the lengths set in Settings win.
+  // Any other length was asked for ("skip ahead two minutes").
+  const skipBy = (offset, own) => (offset > 0 && offset !== 10 && offset !== 15 ? offset : own);
+  function registerActions() {
+    if (!ms) return;
+    const set = (a, fn) => { try { ms.setActionHandler(a, fn); } catch { /* unsupported */ } };
+    set('play', () => { resume(); });
+    set('pause', () => pause());
+    set('stop', () => pause()); // keeps the book, so Play works again
+    set('seekbackward', (d) => skip(-skipBy(d?.seekOffset, skipBack())));
+    set('seekforward', (d) => skip(skipBy(d?.seekOffset, skipFwd())));
     set('previoustrack', () => prevChapter());
     set('nexttrack', () => nextChapter());
-    set('seekto', (d) => seekTo(d.seekTime));
+    set('seekto', (d) => seekInChapter(d?.seekTime));
   }
-  function updatePositionState() {
-    if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState) return;
-    const d = audio.duration;
-    if (!Number.isFinite(d) || d <= 0) return;
-    try { navigator.mediaSession.setPositionState({ duration: d, position: Math.min(audio.currentTime, d), playbackRate: audio.playbackRate || 1 }); } catch { /* ignore */ }
-  }
+  registerActions();
 
   /* ---------- adding books from this device ---------- */
   async function addFiles(fileList) {
@@ -718,6 +934,7 @@ export function initBooks(ctx) {
       toast(msg, 6000);
     } else if (ev === 'cancelled') announce('Download cancelled');
     if (['removed', 'cancelled', 'failed'].includes(ev)) {
+      if (cur?.book.id === id) forgetReady();
       const k = `dl:${id}`;
       if (coverUrls.has(k)) {
         // New renders use the server's cover from now on. Revoke later: the lock screen may
@@ -725,9 +942,10 @@ export function initBooks(ctx) {
         const url = coverUrls.get(k);
         coverUrls.delete(k);
         setTimeout(() => URL.revokeObjectURL(url), 60_000);
-        if (cur?.book.id === id) { updateMediaSession(); stripKey = ''; }
+        if (cur?.book.id === id) { nowPlaying(); stripKey = ''; }
       }
     }
+    if (ev !== 'progress' && cur?.book.id === id) prepareNearby();
     if (ev === 'progress') renderDownloads();
     else { update(); renderDownloads(); }
   }
@@ -762,7 +980,7 @@ export function initBooks(ctx) {
   /** If `id` is playing from its download, move playback off it (to the server, or close). */
   async function leaveDownload(id) {
     if (cur?.book.id !== id || !audio.src.startsWith('blob:')) return;
-    if (onServer(id)) await loadTrack(cur.track, position(), !audio.paused);
+    if (onServer(id)) await loadTrack(cur.track, position(), isGoing());
     else { closePlayer(); if (bs.view === 'listen') showView('books'); }
   }
 
@@ -900,15 +1118,16 @@ export function initBooks(ctx) {
   function closePlayer() {
     dismissed = true;
     saveProgress(true);
+    wantPlay = false;
     audio.pause();
-    audio.removeAttribute('src');
-    audio.load();
-    if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
+    setSource(null, ++loadSeq); // also ends a load that is still under way
+    forgetReady();
+    pendingSeek = null;
     cur = null;
     clearInterval(sleepTick);
     sleep = null;
     ls.del('bn.bookLast');
-    if ('mediaSession' in navigator) navigator.mediaSession.metadata = null;
+    clearNowPlaying();
     render();
   }
 
@@ -1136,7 +1355,7 @@ export function initBooks(ctx) {
     const idx = navIndex();
     const n = cur.nav[idx] || { start: 0, end: null, title: '' };
     const t = position();
-    const end = n.end ?? (Number.isFinite(audio.duration) ? audio.duration : null);
+    const end = n.end ?? (Number.isFinite(fileLength()) ? fileLength() : null);
     const len = end != null ? Math.max(0.1, end - n.start) : null;
     const slider = $('#bkSlider');
     const rate = audio.playbackRate || 1;
@@ -1164,7 +1383,6 @@ export function initBooks(ctx) {
     set('bkSleepText', sleepText);
     $('#bkSleepBtn')?.setAttribute('aria-label', sleep ? `Sleep timer: ${sleep.chapter ? 'end of chapter' : `${sleepText} left`}` : 'Sleep timer');
     $('#bkSleepBtn')?.classList.toggle('on', !!sleep);
-    updatePositionState();
   }
 
   /** Mini player and now-playing strip share their controls: skip back (with its number) and play/pause. */
@@ -1245,7 +1463,7 @@ export function initBooks(ctx) {
     popMenu(anchor, [
       ...dlItems,
       { label: 'Start from the beginning', icon: 'restart', onSelect: () => { setProgress(cur.book, { finished: false }); loadTrack(0, 0, true); } },
-      { label: 'Mark as finished', icon: 'check', onSelect: () => { audio.pause(); finishBook(); } },
+      { label: 'Mark as finished', icon: 'check', onSelect: () => { pause(); finishBook(); } },
       b.source === 'device' && { label: 'Edit title and author', icon: 'edit', onSelect: editSheet },
       'sep',
       ctx.openSettings && { label: 'Skip buttons…', icon: 'settings', onSelect: () => ctx.openSettings('books') },
@@ -1330,7 +1548,7 @@ export function initBooks(ctx) {
     await reload();
     // The open player shows the title and author too: redraw it with the new details.
     if (bs.view === 'listen' && isVisible()) render();
-    updateMediaSession();
+    nowPlaying();
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !modal.hidden) closeSheet(); });
 
@@ -1362,6 +1580,9 @@ export function initBooks(ctx) {
   $('#bkFolderInput').addEventListener('change', (e) => { addFiles(e.target.files); e.target.value = ''; });
 
   document.addEventListener('keydown', (e) => {
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return; // e.g. Alt+Left goes back
+    // Space on a button or link presses it.
+    if (e.key === ' ' && e.target.closest?.('button, a[href], summary, [role="button"], [role^="menuitem"]')) return;
     if (!isVisible() || !modal.hidden || e.target.closest?.('input, textarea, select, [contenteditable="true"]')) return;
     if (e.key === ' ' && cur) { e.preventDefault(); togglePlay(); }
     else if (e.key === 'ArrowLeft' && cur) { e.preventDefault(); skip(-skipBack()); }

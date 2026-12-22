@@ -1,12 +1,12 @@
 // Workouts: log sets, routines, history, exercise library and the set/rest timer.
-import { db } from './db.js';
+import { db, unsaved } from './db.js';
 import { escapeHTML as esc } from './sanitize.js';
 import { CATEGORIES, EXERCISES, BUILTIN_ROUTINES } from './exercises.js';
 import { timer, fmtClock } from './timer.js';
 import { pushStatus, enablePush, disablePush, schedulePush } from './push.js';
 import { icon } from './icons.js';
 import { confirmSheet, choiceSheet, popMenu, chipFade } from './ui.js';
-import { createRecords, LABELS, fmtValue, fmtSetValues, fmtNum, fmtSecs, fmtDuration, bestSet, sessionPRs } from './records.js';
+import { createRecords, LABELS, fmtValue, fmtSetValues, fmtNum, fmtSecs, fmtDuration, bestSet, sessionPRs, HINT_DEC } from './records.js';
 import { lineChart } from './chart.js';
 
 const $ = (s) => document.querySelector(s);
@@ -129,12 +129,16 @@ export function initWorkouts(ctx) {
   }
 
   const latestRec = (id) => ws.workouts.find((w) => w.id === id) || ws.routines.find((r) => r.id === id);
-  function store(id, fallbackStore, fallback) {
+  function store(id, fallbackStore, fallback, leaving = false) {
     // A sync may have merged the record into a new object meanwhile: save that one.
     const rec = latestRec(id) || fallback;
     if (!rec) return;
     if (rec === active()) activeBase = { id, json: JSON.stringify(rec) };
-    db.save(ws.workouts.includes(rec) ? 'workouts' : ws.routines.includes(rec) ? 'routines' : fallbackStore, rec);
+    const name = ws.workouts.includes(rec) ? 'workouts' : ws.routines.includes(rec) ? 'routines' : fallbackStore;
+    if (leaving) unsaved.put(id, { store: name, record: rec }); // the page may close before the write is done
+    db.save(name, rec)
+      .then(() => { if (leaving) unsaved.drop(id); })
+      .catch((err) => { console.error(err); toast('Could not save. Your browser storage may be full.', 5000); });
   }
   function save(storeName, rec, delay = 400) {
     rec.updatedAt = Date.now();
@@ -144,7 +148,7 @@ export function initWorkouts(ctx) {
   function flushSaves() {
     for (const [id, t] of saveTimers) {
       clearTimeout(t);
-      store(id, 'workouts');
+      store(id, 'workouts', undefined, true);
     }
     saveTimers.clear();
   }
@@ -158,17 +162,50 @@ export function initWorkouts(ctx) {
     return [num(s.mins) != null && `${s.mins} min`, num(s.distance) != null && `${s.distance} ${distUnit()}`, num(s.level) != null && `L${s.level}`].filter(Boolean).join(' · ') || '—';
   }
 
+  // A workout keeps the unit it was started in (`unit`), and its stored numbers are never converted:
+  // they are shown in the current unit. A set whose weight or distance was typed after Settings
+  // changed notes its own `unit`. So switching back and forth, or another device with the other
+  // setting, can't change what was lifted.
+
+  /** A workout's set with its numbers in the current unit (Settings may have changed since). */
+  function inUnit(s, w) {
+    const f = records.unitFactors(w, s);
+    if (f.w === 1) return s;
+    const conv = (v, k, dec) => (num(v) == null ? v : String(Math.round(num(v) * k * 10 ** dec) / 10 ** dec));
+    return { ...s, ...('weight' in s ? { weight: conv(s.weight, f.w, HINT_DEC.w) } : {}), ...('distance' in s ? { distance: conv(s.distance, f.d, HINT_DEC.d) } : {}) };
+  }
+
+  /** Put values on the active workout's set, in the current unit (typed, or a suggestion). */
+  function putValues(s, w, vals) {
+    Object.assign(s, vals);
+    if (!('weight' in vals || 'distance' in vals)) return;
+    if (unit() === (w.unit || unit())) delete s.unit;
+    else s.unit = unit();
+  }
+
+  /** Settings changed the unit: note the old one in an active workout from before workouts had one, and redo the rest timer's "next set" line. */
+  let shownUnit = null;
+  let restNext = null; // id of the set that line is about
+  function noteUnit() {
+    if (shownUnit === unit()) return;
+    const w = active();
+    if (w && !w.unit && shownUnit) { w.unit = shownUnit; save('workouts', w); }
+    shownUnit = unit();
+    const e = timer.state.rest && w?.entries.find((x) => x.sets.some((s) => s.id === restNext));
+    if (e) { timer.state.note = describeSet(e, e.sets.findIndex((s) => s.id === restNext)); timer.adjust(0); } // 0 s: save it, and send it with the alert
+  }
+
   function lastPerformance(exId, excludeId) {
     const done = ws.workouts.filter((w) => w.endedAt && w.id !== excludeId).sort((a, b) => b.startedAt - a.startedAt);
     for (const w of done) {
       const e = w.entries.find((x) => x.exerciseId === exId && x.sets.some((s) => s.done));
-      if (e) return { date: w.startedAt, sets: e.sets.filter((s) => s.done) };
+      if (e) return { date: w.startedAt, sets: e.sets.filter((s) => s.done).map((s) => inUnit(s, w)) };
     }
     return null;
   }
 
   const volume = (w) =>
-    w.entries.reduce((sum, e) => sum + (exById(e.exerciseId).type === 'strength' ? e.sets.filter((s) => s.done).reduce((a, s) => a + (num(s.weight) || 0) * (num(s.reps) || 0), 0) : 0), 0);
+    w.entries.reduce((sum, e) => sum + (exById(e.exerciseId).type === 'strength' ? e.sets.filter((s) => s.done).reduce((a, s) => a + (num(s.weight) || 0) * (num(s.reps) || 0) * records.unitFactors(w, s).w, 0) : 0), 0);
   const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
   const ls = {
     get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
@@ -249,11 +286,11 @@ export function initWorkouts(ctx) {
   }
 
   /** Placeholder values for a set: last time's numbers, else the routine target. */
-  function hints(entry, i, prev) {
+  function hints(entry, i, prev, w = active()) {
     const ex = exById(entry.exerciseId);
     const s = entry.sets[i];
     // Carry forward the set you just did; otherwise suggest last session's numbers.
-    const before = i > 0 && entry.sets[i - 1].done ? entry.sets[i - 1] : null;
+    const before = i > 0 && entry.sets[i - 1].done ? inUnit(entry.sets[i - 1], w) : null;
     const p = before || prev?.sets[Math.min(i, prev.sets.length - 1)];
     if (ex.type === 'strength' || ex.type === 'bodyweight') return { weight: p?.weight ?? '', reps: s.target || p?.reps || '' };
     if (ex.type === 'timed') return { secs: s.target || p?.secs || '' };
@@ -274,6 +311,7 @@ export function initWorkouts(ctx) {
       routineId: routine?.id || null,
       startedAt: now,
       endedAt: null,
+      unit: unit(),
       notes: '',
       entries: [],
       createdAt: now,
@@ -293,7 +331,7 @@ export function initWorkouts(ctx) {
     const w = active();
     if (!w) return;
     flushPendingInput();
-    const hasVal = (s) => ['weight', 'reps', 'secs', 'mins', 'distance'].some((k) => num(s[k]) != null);
+    const hasVal = (s) => ['weight', 'reps', 'secs', 'mins', 'distance', 'level'].some((k) => num(s[k]) != null);
     const unchecked = w.entries.flatMap((e) => e.sets.filter((s) => !s.done && hasVal(s)));
     // Decide everything before changing the workout, so backing out leaves it exactly as it was.
     let countThem = false;
@@ -330,7 +368,7 @@ export function initWorkouts(ctx) {
     }
     const counted = new Set(fills.map(([s]) => s));
     const counts = (s) => s.done || counted.has(s);
-    const missingText = () => 'no ' + [...dropped.keys()].map((k) => (k === 'mins' ? 'minutes' : k === 'secs' ? 'seconds' : 'reps')).join(', ').replace(/, ([^,]*)$/, ' or $1');
+    const missingText = () => 'no ' + [...dropped.keys()].map((k) => (k === 'mins' ? 'minutes or distance' : k === 'secs' ? 'seconds' : 'reps')).join(', ').replace(/, ([^,]*)$/, ' or $1');
     if (!w.entries.some((e) => e.sets.some(counts))) {
       const ok = await confirmSheet({
         title: 'Nothing to save yet',
@@ -345,14 +383,13 @@ export function initWorkouts(ctx) {
     // Exactly as it was, for Reopen on the toast.
     const before = JSON.parse(JSON.stringify(w));
     for (const [s, filled] of fills) {
-      Object.assign(s, filled);
+      putValues(s, w, filled);
       s.done = true;
     }
     w.entries.forEach((e) => (e.sets = e.sets.filter((s) => s.done)));
     w.entries = w.entries.filter((e) => e.sets.length);
     w.endedAt = Date.now();
-    // The unit the numbers were typed in, so records stay right if Settings changes later.
-    w.unit = unit();
+    w.unit ||= unit();
     clearTimeout(saveTimers.get(w.id));
     saveTimers.delete(w.id);
     w.updatedAt = Date.now();
@@ -430,7 +467,7 @@ export function initWorkouts(ctx) {
   /** "Set 2 · 95 × 8": what the set will be, from typed numbers or the suggestions. */
   function describeSet(e, i) {
     const ex = exById(e.exerciseId);
-    const s = e.sets[i];
+    const s = inUnit(e.sets[i], active());
     const h = hints(e, i, lastPerformance(e.exerciseId, active()?.id));
     const v = (k) => num(s[k]) ?? num(h[k]);
     let what = '';
@@ -443,18 +480,19 @@ export function initWorkouts(ctx) {
 
   /** The suggestions a set's empty fields take when it is counted as done (ticked, or "Count it and finish"). */
   function suggestedFill(entry, set, w) {
-    const h = hints(entry, entry.sets.indexOf(set), lastPerformance(entry.exerciseId, w.id));
+    const h = hints(entry, entry.sets.indexOf(set), lastPerformance(entry.exerciseId, w.id), w);
     const filled = {};
     for (const [k, v] of Object.entries(h)) if (num(set[k]) == null && num(v) != null) filled[k] = String(v);
     return filled;
   }
 
   /**
-   * The one rule for whether a set can count as done: reps (or seconds, or minutes) must be typed
-   * or suggested. Returns the missing field ('reps' | 'secs' | 'mins'), or null if the set is fine.
+   * The one rule for whether a set can count as done: reps (or seconds; for cardio minutes or a
+   * distance) must be typed or suggested. Returns the missing field ('reps' | 'secs' | 'mins'), or null if the set is fine.
    */
   function missingRequired(entry, set, filled) {
     const ex = exById(entry.exerciseId);
+    if (ex.type === 'cardio' && (num(set.distance) ?? num(filled.distance)) != null) return null;
     const need = ex.type === 'cardio' ? 'mins' : ex.type === 'timed' ? 'secs' : 'reps';
     return (num(set[need]) ?? num(filled[need])) == null ? need : null;
   }
@@ -473,14 +511,17 @@ export function initWorkouts(ctx) {
       const filled = suggestedFill(entry, set, w);
       const need = missingRequired(entry, set, filled);
       if (need) {
-        toast(`Enter ${need === 'mins' ? 'minutes' : need === 'secs' ? 'seconds' : 'reps'} for set ${i + 1} first.`);
+        toast(`Enter ${need === 'mins' ? 'minutes or a distance' : need === 'secs' ? 'seconds' : 'reps'} for set ${i + 1} first.`);
         return false;
       }
-      Object.assign(set, filled);
+      putValues(set, w, filled);
       set.done = true;
       if (ex.type === 'strength' && num(set.weight) == null) toast(`Set ${i + 1} logged without a weight. Type one in any time.`);
       const next = nextPending(w, set);
-      if (entry.rest > 0 && next) timer.countdown(entry.rest, exById(next.e.exerciseId).name, { note: describeSet(next.e, next.i), rest: true });
+      if (entry.rest > 0 && next) {
+        restNext = next.s.id;
+        timer.countdown(entry.rest, exById(next.e.exerciseId).name, { note: describeSet(next.e, next.i), rest: true });
+      }
     } else {
       set.done = false;
     }
@@ -548,6 +589,7 @@ export function initWorkouts(ctx) {
 
   let lastPage = '';
   function render() {
+    noteUnit();
     document.querySelectorAll('[data-wview]').forEach((b) => {
       const on = b.dataset.wview === ws.view;
       b.classList.toggle('active', on);
@@ -687,11 +729,12 @@ export function initWorkouts(ctx) {
         <div class="set-row set-head" aria-hidden="true"><span>Set</span>${cols.map((c) => `<span>${esc(c[1])}</span>`).join('')}${timed ? '<span></span>' : ''}<span>Done</span></div>
         ${e.sets
           .map((s, i) => {
-            const h = hints(e, i, prev);
+            const h = hints(e, i, prev, w);
+            const v = inUnit(s, w);
             const n = i + 1;
             return `<div class="set-row ${s.done ? 'done' : ''}" data-set="${esc(s.id)}">${live.has(s.id) ? prBadge(live.get(s.id)) : ''}
               <button class="set-num" data-action="set-menu" aria-label="Set ${n} options" title="Set options" aria-haspopup="menu" aria-expanded="false"><span>${n}</span>${icon('more-vertical', { size: 14 })}</button>
-              ${cols.map(([k, , mode, name]) => `<input type="text" inputmode="${mode}" data-field="${k}" value="${esc(s[k] ?? '')}" placeholder="${esc(h[k] ?? '')}" aria-label="Set ${n} ${esc(name)}" autocomplete="off">`).join('')}
+              ${cols.map(([k, , mode, name]) => `<input type="text" inputmode="${mode}" data-field="${k}" value="${esc(v[k] ?? '')}" placeholder="${esc(h[k] ?? '')}" aria-label="Set ${n} ${esc(name)}" autocomplete="off">`).join('')}
               ${timed ? `<button class="set-btn" data-action="time-set" aria-label="Start set ${n} countdown" title="Start a countdown">${icon('play', { size: 18 })}</button>` : ''}
               <button class="check ${s.done ? 'on' : ''}" data-action="toggle-set" aria-pressed="${s.done}" aria-label="Set ${n} done">${icon('check', { size: 22 })}</button>
             </div>`;
@@ -744,7 +787,7 @@ export function initWorkouts(ctx) {
           return `<div class="card">
             <button class="ex-link" data-action="ex-info" data-id="${esc(ex.id)}" aria-label="${esc(ex.name)}: progress and records"><span class="card-title">${nameWithIcon(ex.name, icon('info', { size: 16, cls: 'entry-info' }))}</span></button>
             ${whole ? `<p class="pr-line small">${prBadge(whole)}${esc(whole.map(prText).join(', '))}</p>` : ''}
-            <ol class="set-list">${e.sets.map((s) => `<li>${esc(fmtSet(s, ex.type))}${prs.has(s.id) ? ` ${prBadge(prs.get(s.id))}` : ''}</li>`).join('')}</ol></div>`;
+            <ol class="set-list">${e.sets.map((s) => `<li>${esc(fmtSet(inUnit(s, w), ex.type))}${prs.has(s.id) ? ` ${prBadge(prs.get(s.id))}` : ''}</li>`).join('')}</ol></div>`;
         })
         .join('')}
       ${w.notes ? `<div class="card"><div class="card-title">Notes</div><p class="pre">${esc(w.notes)}</p></div>` : ''}
@@ -1254,7 +1297,7 @@ export function initWorkouts(ctx) {
   function refreshHints(w, entry, entryEl) {
     const prev = lastPerformance(entry.exerciseId, w.id);
     entry.sets.forEach((s, i) => {
-      const h = hints(entry, i, prev);
+      const h = hints(entry, i, prev, w);
       entryEl.querySelectorAll(`[data-set="${s.id}"] input`).forEach((inp) => { inp.placeholder = h[inp.dataset.field] ?? ''; });
     });
   }
@@ -1350,7 +1393,7 @@ export function initWorkouts(ctx) {
           setEl.classList.toggle('done', set.done);
           el.classList.toggle('on', set.done);
           el.setAttribute('aria-pressed', String(set.done));
-          setEl.querySelectorAll('input').forEach((inp) => (inp.value = set[inp.dataset.field] ?? ''));
+          setEl.querySelectorAll('input').forEach((inp) => (inp.value = inUnit(set, w)[inp.dataset.field] ?? ''));
           refreshSummary(w);
           refreshHints(w, entry, setEl.closest('[data-entry]'));
           if (set.done) navigator.vibrate?.(30);
@@ -1627,8 +1670,10 @@ export function initWorkouts(ctx) {
     if (f === 'wnotes') { w.notes = el.value; return save('workouts', w); }
     if (f === 'rest') { entry.rest = +el.value; return save('workouts', w); }
     if (set && f in set) {
-      set[f] = el.value.replace(',', '.').replace(/[^\d.]/g, '');
-      if (el.value !== set[f]) el.value = set[f];
+      const v = el.value.replace(',', '.').replace(/[^\d.]/g, '');
+      if (el.value !== v) el.value = v;
+      if (v === inUnit(set, w)[f]) return; // nothing typed: a converted number stays what was really logged
+      putValues(set, w, { [f]: v });
       if (set.done) paintPRs(w, entry.exerciseId);
       return save('workouts', w);
     }
@@ -1689,6 +1734,7 @@ export function initWorkouts(ctx) {
     });
     ws.routines = routinesList.map((r) => ({ name: 'Routine', ...r, items: Array.isArray(r.items) ? r.items : [] }));
     records.invalidate();
+    shownUnit ||= unit();
     ws.custom = custom.filter((e) => e.name).map((e) => ({ category: 'machine', equipment: '', type: 'strength', ...e, muscles: Array.isArray(e.muscles) ? e.muscles : [] }));
     rebuildMap();
     const a = active();

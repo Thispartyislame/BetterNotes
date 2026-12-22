@@ -62,24 +62,78 @@ function tx(stores, mode, fn) {
   );
 }
 
+/** 53-bit fingerprint of a string (cyrb53): tells whether a note's text changed, without a copy of it. */
+function fingerprint(s) {
+  let a = 0xdeadbeef;
+  let b = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    a = Math.imul(a ^ c, 2654435761);
+    b = Math.imul(b ^ c, 1597334677);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return `${s.length}:${4294967296 * (2097151 & b) + (a >>> 0)}`;
+}
+
+/**
+ * What a note looked like, for telling later which fields changed: its fields, the text as a
+ * fingerprint, and `at`, when that version was saved.
+ */
+export function noteBase({ id, text, updatedAt, content, ...fields }) {
+  return { ...fields, content: fingerprint(content || ''), at: updatedAt || 0 };
+}
+
+/**
+ * Store a record and queue it for sync. A queued note also carries `base`, the version it had
+ * before its first unsent change, so js/sync.js can merge it with another device's change.
+ */
+function putQueued(t, store, item, extra) {
+  const s = t.objectStore(store);
+  const o = t.objectStore('outbox');
+  const entry = { key: `${store}:${item.id}`, store, id: item.id, deleted: false, ts: nextStamp(), ...extra };
+  if (store !== 'notes') { s.put(item); o.put(entry); return; }
+  const prev = s.get(item.id);
+  s.put(item);
+  o.get(entry.key).onsuccess = (e) => {
+    const was = e.target.result;
+    const base = was ? was.base : prev.result && noteBase(prev.result);
+    o.put({ ...(base ? { base } : {}), ...(was?.sent ? { sent: was.sent } : {}), ...entry });
+  };
+}
+
 const arr = (x) => (Array.isArray(x) ? x : [x]);
 const notify = () => listeners.forEach((fn) => fn());
+
+/**
+ * Edits still being written when the page goes away. The browser drops an IndexedDB write that is
+ * under way when a page closes or reloads, but localStorage is written at once: a copy waits
+ * there until the write is confirmed, and js/app.js picks up what is left at the next start.
+ */
+const UNSAVED = 'bn.unsaved.';
+export const unsaved = {
+  put(id, data) { try { localStorage.setItem(UNSAVED + id, JSON.stringify(data)); } catch { /* too big or no storage */ } },
+  drop(id) { try { localStorage.removeItem(UNSAVED + id); } catch { /* ignore */ } },
+  all() {
+    try {
+      return Object.keys(localStorage).filter((k) => k.startsWith(UNSAVED)).map((k) => ({ id: k.slice(UNSAVED.length), ...JSON.parse(localStorage.getItem(k)) }));
+    } catch { return []; }
+  },
+};
 
 export const db = {
   all: (store) => tx(store, 'readonly', (t) => t.objectStore(store).getAll()),
   get: (store, id) => tx(store, 'readonly', (t) => t.objectStore(store).get(id)),
 
-  /** Save one or many records and queue them for sync. */
-  async save(store, items) {
+  /**
+   * Save one or many records and queue them for sync. `restored`: they come from a backup, so they
+   * beat an earlier deletion the server knows about.
+   */
+  async save(store, items, { restored = false } = {}) {
     items = arr(items);
     if (!items.length) return;
     await tx([store, 'outbox'], 'readwrite', (t) => {
-      const s = t.objectStore(store);
-      const o = t.objectStore('outbox');
-      for (const item of items) {
-        s.put(item);
-        o.put({ key: `${store}:${item.id}`, store, id: item.id, deleted: false, ts: nextStamp() });
-      }
+      for (const item of items) putQueued(t, store, item, restored ? { restored } : {});
     });
     notify();
   },
@@ -93,15 +147,9 @@ export const db = {
   async update(store, id, fn) {
     let result = null;
     await tx([store, 'outbox'], 'readwrite', (t) => {
-      const s = t.objectStore(store);
-      const o = t.objectStore('outbox');
-      s.get(id).onsuccess = (e) => {
+      t.objectStore(store).get(id).onsuccess = (e) => {
         result = fn(e.target.result);
-        if (!result) return;
-        for (const item of arr(result)) {
-          s.put(item);
-          o.put({ key: `${store}:${item.id}`, store, id: item.id, deleted: false, ts: nextStamp() });
-        }
+        if (result) for (const item of arr(result)) putQueued(t, store, item);
       };
     });
     if (result) notify();
@@ -116,21 +164,53 @@ export const db = {
       const s = t.objectStore(store);
       const o = t.objectStore('outbox');
       for (const id of ids) {
-        s.delete(id);
-        o.put({ key: `${store}:${id}`, store, id, deleted: true, at: Date.now(), ts: nextStamp() });
+        // Later than the version deleted, even if that came from a device whose clock runs ahead.
+        s.get(id).onsuccess = (e) => {
+          s.delete(id);
+          o.put({ key: `${store}:${id}`, store, id, deleted: true, at: Math.max(Date.now(), (e.target.result?.updatedAt || 0) + 1), ts: nextStamp() });
+        };
       }
     });
     notify();
   },
 
-  /** Write records that came from the server (not queued for sync). */
-  applyRemote(puts, dels) {
-    const stores = [...new Set([...puts.map((p) => p.store), ...dels.map((d) => d.store)])];
-    if (!stores.length) return Promise.resolve();
-    return tx(stores, 'readwrite', (t) => {
-      puts.forEach((p) => t.objectStore(p.store).put(p.record));
-      dels.forEach((d) => t.objectStore(d.store).delete(d.id));
+  /**
+   * Take in changes from the server, in one transaction with the outbox so an edit saved meanwhile
+   * can't be overwritten. `decide(change, local, queued)` gets the stored record and its outbox
+   * entry (or undefined) and returns null (keep ours), or an object with any of:
+   *   apply: true       store the server's version (or its deletion)
+   *   save: [records]   store these instead and queue them for sync
+   *   base: record      the version our queued change now builds on (notes)
+   * Resolves true if local data changed.
+   */
+  async applyRemote(changes, decide) {
+    changes = changes.filter((c) => SYNCED.includes(c.store));
+    if (!changes.length) return false;
+    let changed = false;
+    let queued = false;
+    await tx([...new Set(changes.map((c) => c.store)), 'outbox'], 'readwrite', (t) => {
+      const o = t.objectStore('outbox');
+      for (const c of changes) {
+        const s = t.objectStore(c.store);
+        const key = `${c.store}:${c.id}`;
+        const entry = o.get(key);
+        s.get(c.id).onsuccess = (e) => {
+          const act = decide(c, e.target.result, entry.result);
+          if (!act) return;
+          const base = act.base && noteBase(act.base);
+          if (act.apply) { if (c.deleted) s.delete(c.id); else s.put(c.record); changed = true; }
+          else if (act.save) {
+            for (const r of act.save) {
+              s.put(r);
+              o.put({ key: `${c.store}:${r.id}`, store: c.store, id: r.id, deleted: false, ts: nextStamp(), ...(base && r.id === c.id ? { base } : {}) });
+            }
+            changed = queued = true;
+          } else if (base && entry.result) o.put({ ...entry.result, base });
+        };
+      }
     });
+    if (queued) notify();
+    return changed;
   },
 
   /** Device-only stores (audiobook files): no sync. */
@@ -158,6 +238,16 @@ export const db = {
 
   outbox: () => tx('outbox', 'readonly', (t) => t.objectStore('outbox').getAll()),
 
+  /** Note which version of each entry is about to be sent, so it is recognized when it comes back. */
+  markSent(entries) {
+    return tx('outbox', 'readwrite', (t) => {
+      const o = t.objectStore('outbox');
+      for (const { key, sent } of entries) {
+        o.get(key).onsuccess = (e) => { if (e.target.result && sent) o.put({ ...e.target.result, sent }); };
+      }
+    });
+  },
+
   /** Remove outbox entries that were sent, unless they changed again since. */
   clearOutbox(sent) {
     return tx('outbox', 'readwrite', (t) => {
@@ -170,15 +260,24 @@ export const db = {
     });
   },
 
-  /** Queue every local record for upload (used when the server is new or was reset). */
+  /**
+   * Queue every local record for upload (used when the server is new or was reset). Changes that
+   * were already waiting keep the version they build on, so they can still be merged.
+   */
   async queueAll() {
     await tx([...SYNCED, 'outbox'], 'readwrite', (t) => {
       const o = t.objectStore('outbox');
-      for (const s of SYNCED) {
-        t.objectStore(s).getAll().onsuccess = (e) => {
-          e.target.result.forEach((r) => o.put({ key: `${s}:${r.id}`, store: s, id: r.id, deleted: false, ts: nextStamp() }));
-        };
-      }
+      o.getAll().onsuccess = (ev) => {
+        const waiting = new Map(ev.target.result.filter((w) => !w.deleted).map((w) => [w.key, w]));
+        for (const s of SYNCED) {
+          t.objectStore(s).getAll().onsuccess = (e) => {
+            e.target.result.forEach((r) => {
+              const key = `${s}:${r.id}`;
+              o.put({ ...waiting.get(key), key, store: s, id: r.id, deleted: false, ts: nextStamp() });
+            });
+          };
+        }
+      };
     });
     notify();
   },

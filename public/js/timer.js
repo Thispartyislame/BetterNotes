@@ -39,15 +39,31 @@ export const fmtClock = (ms) => {
 
 const soundOn = () => { try { return localStorage.getItem('bn.sound') !== 'off'; } catch { return true; } };
 
+// The page has one audio session, shared with the audiobook player. An audio context left running
+// can keep it (and the lock screen and car buttons) from the book, so it only runs while it may be
+// needed: from the tap that starts a timer until the last beep. Not suspended in between, because
+// iOS may refuse to wake it without a tap.
+let idleTimer = null;
+const mayBeep = () => s.running && s.kind !== 'stopwatch' && soundOn();
+function restAudio() {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => { if (!mayBeep() && audio?.state === 'running') audio.suspend().catch(() => {}); }, 1500);
+}
+// Not just 'suspended': after a phone call or Siri, iOS leaves it 'interrupted'.
+const wakeAudio = () => { if (audio && audio.state !== 'running') audio.resume().catch(() => {}); };
+
 function unlockAudio() {
   try {
     audio ||= new (window.AudioContext || window.webkitAudioContext)();
-    if (audio.state === 'suspended') audio.resume();
+    wakeAudio();
+    restAudio();
   } catch { /* no audio */ }
 }
 
 function beep(freq = 880, ms = 140, delay = 0) {
   if (!audio || !soundOn()) return;
+  wakeAudio();
+  restAudio();
   const t0 = audio.currentTime + delay;
   const o = audio.createOscillator();
   const g = audio.createGain();
@@ -87,6 +103,7 @@ function startLoop() {
 function stopLoop() {
   clearInterval(loop);
   loop = null;
+  restAudio();
 }
 
 function phaseTitle(i) {
@@ -226,7 +243,6 @@ export const timer = {
   },
 
   stopwatch() {
-    unlockAudio();
     Object.assign(s, { kind: 'stopwatch', label: 'Stopwatch', note: '', rest: false, phases: [], idx: 0, running: true, swStart: Date.now(), swElapsed: 0, finishedAt: 0 });
     save();
     startLoop();
@@ -312,6 +328,7 @@ export const timer = {
   restore(snap) {
     if (!snap?.kind) return;
     const { left, ...rest } = snap;
+    unlockAudio(); // Undo is a tap
     stopLoop();
     Object.assign(s, rest, { finishedAt: 0, lastBeep: '' });
     if (s.kind === 'stopwatch') { s.swElapsed = left; s.swStart = Date.now(); }
@@ -333,12 +350,17 @@ try {
   const saved = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
   if (saved && saved.kind) {
     Object.assign(s, saved);
-    if (s.running) { startLoop(); tick(); }
+    if (s.running) {
+      startLoop();
+      tick();
+      // Sound needs a tap first: without this, a timer carried over from last time ends in silence.
+      if (mayBeep()) document.addEventListener('click', () => { if (mayBeep()) unlockAudio(); }, { once: true, capture: true });
+    }
     // Finished before the app was closed: nothing left to show once the "done" moment has passed.
     else if (s.finishedAt && !s.remaining && Date.now() - s.finishedAt >= SHOW_DONE_MS) Object.assign(s, { kind: null, label: '', note: '', rest: false, phases: [], idx: 0, finishedAt: 0 });
   }
 } catch { /* ignore */ }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && s.running) { setWake(true); tick(); }
+  if (document.visibilityState === 'visible' && s.running) { setWake(true); if (mayBeep()) wakeAudio(); tick(); }
 });

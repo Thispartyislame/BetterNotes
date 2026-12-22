@@ -252,11 +252,14 @@ If the Pi goes offline, those devices lose DNS until you switch Tailscale off, s
 ```bash
 cd ~/BetterNotes
 git pull
-docker compose pull                 # newer Pi-hole image
+docker compose pull --ignore-buildable    # newer Pi-hole image (does nothing without Pi-hole)
 docker compose up -d --build
-docker image prune -f               # free up space from old images
+docker image prune -f && docker builder prune -f    # remove old app versions and build leftovers
+df -h /                             # "Use%" should stay below about 90%
 sudo apt update && sudo apt full-upgrade -y
 ```
+Don't skip the clean-up line: every update leaves the previous version on the SD card, and a small card (8 GB) fills up.
+It never removes your notes, `.env`, backups or the running app. If the build itself fails, the version you had keeps running.
 
 **Nightly BetterNotes backup:**
 ```bash
@@ -423,8 +426,7 @@ recognises a book by its folder path or file name on the stick. A renamed book s
 and you lose your place. Adding and removing other books is fine.
 
 Laptop leftovers are ignored: Mac's `._…` and `.DS_Store` files (anything starting with a dot) and Windows'
-`System Volume Information` folder. If a "book" called `$RECYCLE.BIN` ever appears, empty the Recycle Bin on Windows
-while the stick is plugged in (or delete that folder from the stick).
+`System Volume Information` and `$RECYCLE.BIN` folders.
 
 ## Troubleshooting
 
@@ -433,7 +435,8 @@ while the stick is plugged in (or delete that folder from the stick).
 | `address already in use` for port 53 | Something else is a DNS server. Run `sudo ss -tulpn \| grep ':53 '` to see what, and stop or disable it. |
 | `address already in use` for port 80 | Set `PIHOLE_WEB_PORT=8081` in `.env`, run `docker compose up -d`, then use `http://PI_IP:8081/admin`. |
 | The build stops with "Killed" | Not enough memory. Redo step 4, then `docker compose up -d --build` again. |
-| Can't log in to Pi-hole | `docker exec -it pihole pihole setpassword` |
+| `no space left on device`, or the SD card is nearly full (`df -h /`) | `docker image prune -f && docker builder prune -f`, then `sudo apt clean`, then try again. Old `before-restore-*` files in `~/BetterNotes/backups` can go too. Don't use `docker system prune`: it also removes stopped containers. |
+| Can't log in to Pi-hole | Set `FTLCONF_webserver_api_password` in `.env` (letters and digits only; `$` and `#` have a special meaning there), then `docker compose up -d`. |
 | Ads still appear | Check that the router's second DNS box is empty, turn off "Secure DNS" / DNS-over-HTTPS in the browser, and turn off iCloud Private Relay. Some ads (YouTube, for example) can't be blocked by DNS. |
 | Internet stops working for everyone | Pi-hole is down. Quick fix: set the router's DNS back to automatic. Then `docker compose logs pihole` on the Pi. |
 | No books in **Books** | Check `BN_AUDIOBOOKS` in `.env`, run `ls` on that folder, press **Refresh**, and look at `docker compose logs betternotes`. |

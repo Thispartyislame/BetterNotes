@@ -25,29 +25,37 @@ const AUDIO_MIME = {
 const SYSTEM_RE = /^(\$recycle\.bin|system volume information|lost\+found|recycler|found\.\d{3}|thumbs\.db|desktop\.ini)$/i;
 const IMAGE_MIME = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' };
 
+// Raise when audiometa.js learns to read more, so files cached by an older version are read again.
+const META_VERSION = 2;
+
 export function createLibrary({ dir, cacheFile, log }) {
   const root = path.resolve(dir);
   let books = new Map();
+  let known = books; // what can be played: like `books`, but kept while the drive is out or unreadable
+  let incomplete = false; // the running scan hit a read error, so "not found" doesn't mean "gone"
   let scannedAt = 0;
   let scanning = null;
   let metaCache = {};
   let cacheDirty = false;
   let lastForced = 0;
 
+  const fileTag = (stat) => `"${stat.size.toString(36)}-${stat.mtimeMs.toString(36)}"`;
   const idFor = (rel) => crypto.createHash('sha1').update(rel).digest('hex').slice(0, 16);
 
   async function fileMeta(abs, stat) {
     const key = `${abs}|${stat.size}|${stat.mtimeMs}`;
-    if (metaCache[key]) return metaCache[key];
+    if (metaCache[key]?.v === META_VERSION) return metaCache[key];
     const fh = await fs.open(abs, 'r');
     try {
+      let readError = null; // readAudioMeta() swallows errors
       const read = async (o, n) => {
         const buf = Buffer.alloc(Math.max(0, Math.min(n, stat.size - o)));
-        if (buf.length) await fh.read(buf, 0, buf.length, o);
+        try { if (buf.length) await fh.read(buf, 0, buf.length, o); } catch (err) { readError = err; throw err; }
         return new Uint8Array(buf.buffer, buf.byteOffset, buf.length);
       };
       const m = await readAudioMeta(read, stat.size);
-      const meta = { title: m.title, album: m.album, artist: m.albumArtist || m.artist || m.composer, duration: m.duration, chapters: m.chapters, hasCover: !!m.cover };
+      const meta = { v: META_VERSION, title: m.title, album: m.album, artist: m.albumArtist || m.artist || m.composer, duration: m.duration, chapters: m.chapters, hasCover: !!m.cover };
+      if (readError) return meta; // drive trouble: don't remember "no tags", read them again next scan
       metaCache[key] = meta;
       cacheDirty = true;
       return meta;
@@ -60,6 +68,7 @@ export function createLibrary({ dir, cacheFile, log }) {
     try {
       return (await fs.readdir(abs, { withFileTypes: true })).filter((e) => !e.name.startsWith('.') && !SYSTEM_RE.test(e.name)).sort((a, b) => natural(a.name, b.name));
     } catch {
+      incomplete = true;
       return [];
     }
   }
@@ -128,7 +137,8 @@ export function createLibrary({ dir, cacheFile, log }) {
     const singles = isRoot || (audio.length > 1 && audio.every((f) => /\.m4b$/i.test(f)));
     // One unreadable book (file removed mid-scan, permissions) must not fail the whole scan.
     const add = async (files, bookDir, name) => {
-      try { out.push(await makeBook(files, bookDir, name)); } catch (err) { log('Skipping audiobook', path.relative(root, bookDir || files[0]), err.code || err.message); }
+      // Playable as soon as it's found: the first scan after a restart can take minutes on a slow drive.
+      try { const b = await makeBook(files, bookDir, name); out.push(b); known.set(b.id, b); } catch (err) { incomplete = true; log('Skipping audiobook', path.relative(root, bookDir || files[0]), err.code || err.message); }
     };
     if (singles) {
       for (const f of audio) await add([f], null, path.basename(f));
@@ -150,6 +160,7 @@ export function createLibrary({ dir, cacheFile, log }) {
 
   async function scan() {
     const t0 = Date.now();
+    incomplete = false;
     try {
       await fs.access(root);
     } catch {
@@ -179,7 +190,8 @@ export function createLibrary({ dir, cacheFile, log }) {
     }
     // Drop cache entries for files that no longer exist (or changed). Keys are "abs|size|mtime";
     // split from the right because a path may itself contain "|".
-    for (const k of Object.keys(metaCache)) {
+    // Not after a read error (drive pulled mid-scan): those files are probably still there.
+    if (!incomplete) for (const k of Object.keys(metaCache)) {
       const abs = k.slice(0, k.lastIndexOf('|', k.lastIndexOf('|') - 1));
       if (!used.has(abs)) { delete metaCache[k]; cacheDirty = true; }
     }
@@ -192,6 +204,7 @@ export function createLibrary({ dir, cacheFile, log }) {
       } catch (err) { log('Could not write book cache', err.message); }
     }
     books = next;
+    known = incomplete ? new Map([...known, ...next]) : next;
     scannedAt = Date.now();
     log(`Audiobooks: ${books.size} found in ${root} (${Date.now() - t0} ms)`);
   }
@@ -216,6 +229,13 @@ export function createLibrary({ dir, cacheFile, log }) {
   }
 
   async function find(id) {
+    // A known book is served right away and any due rescan runs behind it: waiting for a slow USB
+    // stick to be walked would stall playback. The file itself is checked by the caller.
+    const b = known.get(id);
+    if (b) {
+      ensure(false).catch((err) => log('Audiobook scan failed', err.message));
+      return b;
+    }
     await ensure(false);
     // Unknown id: rescan in case the book was just added, but at most every 10 s, so requests
     // for made-up ids can't keep the Pi busy rescanning the whole library.
@@ -226,24 +246,37 @@ export function createLibrary({ dir, cacheFile, log }) {
     return books.get(id);
   }
 
+  // Embedded covers are extracted one at a time: each needs the file's whole tag block in memory
+  // (10 MB or more for a long M4B) and the gallery asks for all covers at once.
+  let coverQueue = Promise.resolve();
+
   async function cover(req, res, id, send) {
     const b = await find(id);
     if (!b?.coverSource) return send(res, 404, 'No cover');
-    const etag = `"c-${b.id}-${Math.round(b.addedAt).toString(36)}"`;
+    const src = b.coverSource.file || b.coverSource.embedded;
+    let stat;
+    try { stat = await fs.lstat(src); } catch { stat = null; }
+    if (!stat?.isFile()) return send(res, 404, 'No cover');
+    const etag = fileTag(stat);
     const headers = { 'cache-control': 'private, max-age=86400', etag };
     if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); return res.end(); }
     if (b.coverSource.file) {
       // Streamed, not read into memory: a "cover.jpg" can be any size.
-      let st;
-      try { st = await fs.lstat(b.coverSource.file); } catch { st = null; }
-      if (!st?.isFile()) return send(res, 404, 'No cover');
-      res.writeHead(200, { ...headers, 'content-type': IMAGE_MIME[path.extname(b.coverSource.file).toLowerCase()] || 'image/jpeg', 'content-length': st.size });
+      res.writeHead(200, { ...headers, 'content-type': IMAGE_MIME[path.extname(src).toLowerCase()] || 'image/jpeg', 'content-length': stat.size });
       if (req.method === 'HEAD') return res.end();
-      return sendFile(createReadStream(b.coverSource.file), res);
+      return sendFile(createReadStream(src), res);
     }
-    const abs = b.coverSource.embedded;
-    let stat;
-    try { stat = await fs.stat(abs); } catch { return send(res, 404, 'No cover'); }
+    const job = coverQueue.then(() => (res.destroyed ? null : embeddedCover(src, stat)));
+    coverQueue = job.catch(() => {});
+    const art = await job;
+    if (!art) return send(res, 404, 'No cover');
+    // The type comes from the file's tags: only ever answer with an image type.
+    const type = /^image\/(jpe?g|png|webp|gif)$/i.test(art.mime) ? art.mime : 'image/jpeg';
+    res.writeHead(200, { ...headers, 'content-type': type, 'content-length': art.data.length });
+    res.end(Buffer.from(art.data.buffer, art.data.byteOffset, art.data.length));
+  }
+
+  async function embeddedCover(abs, stat) {
     const fh = await fs.open(abs, 'r');
     try {
       const read = async (o, n) => {
@@ -251,10 +284,7 @@ export function createLibrary({ dir, cacheFile, log }) {
         if (buf.length) await fh.read(buf, 0, buf.length, o);
         return new Uint8Array(buf.buffer, buf.byteOffset, buf.length);
       };
-      const m = await readAudioMeta(read, stat.size);
-      if (!m.cover) return send(res, 404, 'No cover');
-      res.writeHead(200, { ...headers, 'content-type': m.cover.mime, 'content-length': m.cover.data.length });
-      return res.end(Buffer.from(m.cover.data));
+      return (await readAudioMeta(read, stat.size)).cover || null;
     } finally {
       await fh.close();
     }
@@ -276,8 +306,10 @@ export function createLibrary({ dir, cacheFile, log }) {
     try { stat = await fs.lstat(t.abs); } catch { return send(res, 404, 'Not found'); }
     if (!stat.isFile()) return send(res, 404, 'Not found'); // replaced by a symlink/dir since the scan
     const type = AUDIO_MIME[path.extname(t.abs).toLowerCase()] || 'application/octet-stream';
-    const base = { 'content-type': type, 'accept-ranges': 'bytes', 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff' };
-    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    const base = { 'content-type': type, 'accept-ranges': 'bytes', 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff', etag: fileTag(stat) };
+    // If-Range from a player resuming a file that has changed since: start over with the whole new file.
+    const ifRange = req.headers['if-range'];
+    const range = ifRange && ifRange !== base.etag ? null : /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
     // "bytes=5-2" is not a valid range: ignore it and send the whole file (RFC 9110 14.2).
     if (range && range[1] && range[2] && Number(range[1]) > Number(range[2])) range[1] = range[2] = '';
     if (range && (range[1] || range[2])) {

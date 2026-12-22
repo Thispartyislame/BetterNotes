@@ -1,7 +1,8 @@
 // Reads tags, cover art, chapters and (for MP4) duration from audiobook files.
 // Works in the browser (File/Blob) and on the home server (Node file handle), because it only
 // needs a `read(offset, length) -> Promise<Uint8Array>` function and the file size.
-// Supported: ID3v2 (MP3) with CHAP chapters, and MP4/M4A/M4B with iTunes tags and Nero chapters.
+// Supported: ID3v2 (MP3) with CHAP chapters, and MP4/M4A/M4B with iTunes tags and chapters, either
+// Nero's list or a QuickTime chapter track.
 
 const latin1 = (b) => { let s = ''; for (const c of b) s += String.fromCharCode(c); return s; };
 const u32 = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
@@ -23,6 +24,20 @@ function decodeText(enc, b) {
   return '';
 }
 
+/** Undo ID3 unsynchronisation: a zero byte was put after every 0xff (it breaks UTF-16 text and covers). */
+function resync(b) {
+  const out = new Uint8Array(b.length);
+  let n = 0;
+  for (let i = 0; i < b.length; i++) {
+    out[n++] = b[i];
+    if (b[i] === 0xff && b[i + 1] === 0) i += 1;
+  }
+  return out.subarray(0, n);
+}
+
+/** Chapters in the order they play. Files don't always list them that way. */
+const inOrder = (list) => list.sort((a, b) => a.start - b.start);
+
 /** Index just past a string terminator in an ID3 frame (two zero bytes for UTF-16). */
 function skipString(b, o, enc) {
   if (enc === 1 || enc === 2) {
@@ -41,8 +56,11 @@ function parseID3Frames(b, start, end, major, out, inChap = false) {
     const id = latin1(b.subarray(o, o + idLen));
     if (!/^[A-Z0-9]{3,4}$/.test(id)) break;
     const size = major === 2 ? (b[o + 3] << 16) | (b[o + 4] << 8) | b[o + 5] : major === 4 ? syncsafe(b, o + 4) : u32(b, o + 4);
-    const d = b.subarray(o + hdrLen, Math.min(end, o + hdrLen + size));
+    let d = b.subarray(o + hdrLen, Math.min(end, o + hdrLen + size));
+    const flags = major === 4 ? b[o + 9] : 0;
     o += hdrLen + size;
+    if (flags & 0x01) d = d.subarray(4); // the frame's real length comes first
+    if (flags & 0x02) d = resync(d);
     if (!size) continue;
     const text = () => decodeText(d[0], d.subarray(1));
     switch (id) {
@@ -82,11 +100,13 @@ async function readID3(read) {
   if (latin1(h.subarray(0, 3)) !== 'ID3') return null;
   const major = h[3];
   const size = syncsafe(h, 6);
-  const b = await read(10, Math.min(size, 40 * 1024 * 1024));
+  let b = await read(10, Math.min(size, 40 * 1024 * 1024));
+  if (h[5] & 0x80 && major < 4) b = resync(b); // version 2.4 does it frame by frame
   let start = 0;
   if (h[5] & 0x40) start = major === 4 ? syncsafe(b, 0) : u32(b, 0) + 4; // extended header
   const out = {};
   parseID3Frames(b, start, b.length, major, out);
+  if (out.chapters) inOrder(out.chapters);
   return out;
 }
 
@@ -142,8 +162,7 @@ async function readMP4(read, fileSize) {
     if (scale) out.duration = dur / scale;
   }
   const udta = top.find((a) => a.type === 'udta');
-  if (!udta) return out;
-  const ukids = sub(udta.start, udta.end);
+  const ukids = udta ? sub(udta.start, udta.end) : [];
   const chpl = ukids.find((a) => a.type === 'chpl');
   if (chpl) {
     let p = chpl.start;
@@ -159,7 +178,15 @@ async function readMP4(read, fileSize) {
       chapters.push({ start, title });
       p += 9 + len;
     }
-    if (chapters.length) out.chapters = chapters;
+    if (chapters.length) out.chapters = inOrder(chapters);
+  }
+  // Nero's list stops at 255 chapters, and many files only have the chapter track.
+  const track = chapterTrack(m, top, sub);
+  if (track && (track.samples.length > (out.chapters?.length || 0) || !out.chapters?.some((c) => c.title))) {
+    try {
+      const chapters = await readChapterTrack(read, track);
+      if (chapters.length >= (out.chapters?.length || 0)) out.chapters = chapters;
+    } catch { /* keep what we have */ }
   }
   const meta = ukids.find((a) => a.type === 'meta');
   if (!meta) return out;
@@ -174,6 +201,77 @@ async function readMP4(read, fileSize) {
     else if (ILST[item.type]) out[ILST[item.type]] ||= decodeText(3, payload);
   }
   return out;
+}
+
+/**
+ * The text track that an audio track names as its chapters: { samples: [{ start, offset, size }] }.
+ * Only the index is read here; the titles are somewhere in the file, among the audio.
+ */
+function chapterTrack(m, top, sub) {
+  const kid = (a, type) => a && sub(a.start, a.end).find((x) => x.type === type);
+  const traks = top.filter((a) => a.type === 'trak').map((a) => {
+    const tkhd = kid(a, 'tkhd');
+    const chap = kid(kid(a, 'tref'), 'chap');
+    const mdia = kid(a, 'mdia');
+    const hdlr = kid(mdia, 'hdlr');
+    const refs = [];
+    if (chap) for (let p = chap.start; p + 4 <= chap.end; p += 4) refs.push(u32(m, p));
+    return { a, mdia, refs, id: tkhd ? u32(m, tkhd.start + (m[tkhd.start] === 1 ? 20 : 12)) : 0, kind: hdlr ? latin1(m.subarray(hdlr.start + 8, hdlr.start + 12)) : '' };
+  });
+  const refs = traks.flatMap((t) => t.refs);
+  const t = traks.find((x) => refs.includes(x.id) && (x.kind === 'text' || x.kind === 'sbtl')); // not the pictures track
+  const mdhd = kid(t?.mdia, 'mdhd');
+  const stbl = kid(kid(t?.mdia, 'minf'), 'stbl');
+  const [stts, stsz, stsc, stco, co64] = ['stts', 'stsz', 'stsc', 'stco', 'co64'].map((x) => kid(stbl, x));
+  if (!mdhd || !stts || !stsz || !stsc || !(stco || co64)) return null;
+  const scale = u32(m, mdhd.start + (m[mdhd.start] === 1 ? 20 : 12));
+  const count = Math.min(u32(m, stsz.start + 8), 10_000);
+  if (!scale || !count) return null;
+
+  // An empty edit at the start delays the whole track (in the movie's time scale).
+  let time = 0;
+  const elst = kid(kid(t.a, 'edts'), 'elst');
+  const mvhd = top.find((a) => a.type === 'mvhd');
+  if (elst && mvhd && u32(m, elst.start + 4)) {
+    const v1 = m[elst.start] === 1;
+    const p = elst.start + 8;
+    const empty = u32(m, p + (v1 ? 8 : 4)) === 0xffffffff;
+    const mscale = u32(m, mvhd.start + (m[mvhd.start] === 1 ? 20 : 12));
+    if (empty && mscale) time = ((v1 ? u64(m, p) : u32(m, p)) / mscale) * scale;
+  }
+
+  const samples = [];
+  const same = u32(m, stsz.start + 4);
+  const chunks = u32(m, (stco || co64).start + 4);
+  const runs = u32(m, stsc.start + 4);
+  const times = u32(m, stts.start + 4);
+  let run = 0;
+  let tRun = 0;
+  let tLeft = times ? u32(m, stts.start + 8) : 0;
+  for (let c = 0; c < chunks && samples.length < count; c++) {
+    while (run + 1 < runs && u32(m, stsc.start + 8 + (run + 1) * 12) <= c + 1) run += 1;
+    let offset = co64 && !stco ? u64(m, co64.start + 8 + c * 8) : u32(m, stco.start + 8 + c * 4);
+    for (let k = u32(m, stsc.start + 8 + run * 12 + 4); k > 0 && samples.length < count; k--) {
+      const size = same || u32(m, stsz.start + 12 + samples.length * 4);
+      samples.push({ start: time / scale, offset, size });
+      offset += size;
+      while (!tLeft && tRun + 1 < times) { tRun += 1; tLeft = u32(m, stts.start + 8 + tRun * 8); }
+      if (tLeft) { time += u32(m, stts.start + 12 + tRun * 8); tLeft -= 1; }
+    }
+  }
+  return { samples };
+}
+
+/** Each title is a 16-bit length and the text: UTF-8, or UTF-16 when it starts with a byte order mark. */
+async function readChapterTrack(read, { samples }) {
+  const chapters = [];
+  for (const { start, offset, size } of samples) {
+    const b = size >= 2 ? await read(offset, Math.min(size, 2048)) : new Uint8Array(2);
+    const text = b.subarray(2, 2 + ((b[0] << 8) | b[1]));
+    const bom = (text[0] === 0xfe && text[1] === 0xff) || (text[0] === 0xff && text[1] === 0xfe);
+    chapters.push({ start, title: decodeText(bom ? 1 : 3, text) });
+  }
+  return chapters;
 }
 
 /**

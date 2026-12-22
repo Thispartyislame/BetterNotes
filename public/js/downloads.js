@@ -41,6 +41,7 @@ const isQuota = (err) => err?.name === 'QuotaExceededError' || /quota|disk|space
  */
 export function createDownloads({ trackUrl, coverUrl, onChange }) {
   const recs = new Map(); // id -> record (cover Blob is a handle, not the data)
+  const leaving = new Set(); // ids being deleted: pump() must not pick them up again
   const paused = new Map(); // id -> { kind, message }: stopped by an error, waits for resume()
   let active = null; // { id, track, trackBytes, ctrl, cancelled, finished: Promise }
   let running = false;
@@ -121,7 +122,7 @@ export function createDownloads({ trackUrl, coverUrl, onChange }) {
     running = true;
     try {
       for (;;) {
-        const next = all().filter((r) => r.state !== 'done' && !paused.has(r.id)).sort((a, b) => a.requestedAt - b.requestedAt)[0];
+        const next = all().filter((r) => r.state !== 'done' && !paused.has(r.id) && !leaving.has(r.id)).sort((a, b) => a.requestedAt - b.requestedAt)[0];
         if (!next) break;
         await run(next);
       }
@@ -192,8 +193,7 @@ export function createDownloads({ trackUrl, coverUrl, onChange }) {
     let have = await db.local.byPrefix('dlparts', prefix);
     let offset = have.reduce((s, p) => s + p.blob.size, 0);
     let n = have.length;
-    have = null;
-    let type = rec.mimes[i] || '';
+    let type = rec.mimes[i] || have[0]?.blob.type || '';
     let total = rec.tracks[i].size || null;
     let tries = 0;
     for (;;) {
@@ -214,6 +214,19 @@ export function createDownloads({ trackUrl, coverUrl, onChange }) {
         const range = /\/(\d+)\s*$/.exec(res.headers.get('content-range') || '');
         const len = Number(res.headers.get('content-length'));
         total = range ? Number(range[1]) : len ? offset + len : total;
+        if (total && total !== rec.tracks[i].size) {
+          // The file on the server isn't the one we knew. Remember its real size, and don't add
+          // the rest of a new file to the start of an old one.
+          rec.tracks[i].size = total;
+          await db.local.put('downloads', rec);
+          if (offset) {
+            await res.body.cancel().catch(() => {});
+            await db.local.purge([{ store: 'dlparts', prefix }]);
+            offset = 0;
+            n = 0;
+            continue;
+          }
+        }
         const reader = res.body.getReader();
         let pending = [];
         let pendingLen = 0;
@@ -271,13 +284,16 @@ export function createDownloads({ trackUrl, coverUrl, onChange }) {
 
   /** Stop a download (if running) and delete everything it stored. */
   async function cancel(id, ev = 'cancelled') {
-    if (active?.id === id) {
-      const a = active;
-      a.cancelled = true;
-      a.ctrl.abort();
-      await a.finished;
-    }
-    await drop(id);
+    leaving.add(id);
+    try {
+      if (active?.id === id) {
+        const a = active;
+        a.cancelled = true;
+        a.ctrl.abort();
+        await a.finished;
+      }
+      await drop(id);
+    } finally { leaving.delete(id); }
     emit(id, ev);
     pump();
   }
@@ -285,15 +301,18 @@ export function createDownloads({ trackUrl, coverUrl, onChange }) {
 
   async function removeAll() {
     const ids = [...recs.keys()];
-    if (active) {
-      const a = active;
-      a.cancelled = true;
-      a.ctrl.abort();
-      await a.finished;
-    }
-    paused.clear();
-    await db.local.purge([{ store: 'dlparts', all: true }, { store: 'downloads', all: true }]);
-    recs.clear();
+    ids.forEach((id) => leaving.add(id));
+    try {
+      if (active) {
+        const a = active;
+        a.cancelled = true;
+        a.ctrl.abort();
+        await a.finished;
+      }
+      paused.clear();
+      await db.local.purge([{ store: 'dlparts', all: true }, { store: 'downloads', all: true }]);
+      recs.clear();
+    } finally { ids.forEach((id) => leaving.delete(id)); }
     ids.forEach((id) => emit(id, 'removed'));
   }
 
