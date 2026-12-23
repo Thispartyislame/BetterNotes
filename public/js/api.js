@@ -1,6 +1,7 @@
 // Talks to the optional BetterNotes home server (see /server). Paths are relative so the
 // app also works when hosted under a sub-path.
 const TOKEN_KEY = 'bn.token';
+const DASHBOARD_KEY = 'bn.dashboard'; // '1' when the last server that answered can send to a dashboard
 
 // The health answer is cached, but not forever: a server that was reset (new serverId), or one
 // that was unreachable at start-up (offline cold start, Pi rebooting), must be noticed without a
@@ -25,6 +26,15 @@ export function setToken(t) {
 /** Why the last health check found no server: 'network' (fetch failed), 'http' (no BetterNotes answer) or ''. */
 export const healthError = () => lastError;
 
+/** The last health answer without asking again: server info, null (none answered) or undefined (not asked yet). */
+export const lastHealth = () => health;
+
+/** Whether the server relays to a dashboard, by its last answer (kept for when it can't be reached). */
+export function dashboardOn() {
+  if (health) return health.dashboard === true;
+  try { return localStorage.getItem(DASHBOARD_KEY) === '1'; } catch { return false; }
+}
+
 /**
  * Returns server info, or null when no home server answers. Cached: a good answer for
  * HEALTH_TTL, a failure with backoff (5 s, 10 s, 20 s … 2 min). `force` checks again now.
@@ -41,6 +51,7 @@ export async function serverHealth(force = false) {
       const j = r.ok ? await r.json().catch(() => null) : null;
       health = j && j.app === 'betternotes' ? j : null;
       lastError = health ? '' : 'http';
+      if (health) try { localStorage.setItem(DASHBOARD_KEY, health.dashboard === true ? '1' : '0'); } catch { /* ignore */ }
     } catch {
       health = null;
       lastError = 'network';
@@ -52,15 +63,20 @@ export async function serverHealth(force = false) {
   try { return await inflight; } finally { inflight = null; }
 }
 
-export async function api(path, body) {
+/** Call the server. A refused request throws with `status` and `data` (the JSON body, or null). */
+export async function api(path, body, { signal } = {}) {
   const token = getToken();
   const r = await fetch(path, {
     method: body === undefined ? 'GET' : 'POST',
     cache: 'no-store',
     headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
   });
-  if (r.status === 401) throw Object.assign(new Error('The server needs a valid access token.'), { code: 401 });
-  if (!r.ok) throw new Error(`Server error ${r.status}`);
+  if (!r.ok) {
+    const data = await r.json().catch(() => null);
+    if (r.status === 401) throw Object.assign(new Error('The server needs a valid access token.'), { code: 401, status: 401, data });
+    throw Object.assign(new Error(`Server error ${r.status}`), { status: r.status, data });
+  }
   return r.json();
 }

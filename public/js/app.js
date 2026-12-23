@@ -10,6 +10,7 @@ import { toast, closeToast, confirmSheet, promptSheet, popMenu, initChrome } fro
 import { initPages } from './pages.js';
 import { validReminder, isActive, isOverdue, describe as describeReminder, fmtWhen, reminderSheet, createReminderClock, closeReminderNotification } from './reminders.js';
 import { openPlayLog } from './playlog.js';
+import { dashboardItems } from './dashboard.js';
 import { createHistory } from './undo.js';
 import { toggleList, kindAtSelection, enterOnEmptyItem, wrapLooseLine, indentList, untickEmptyAfterEnter, checklistShortcut, toggleCheckedInSelection, boxAt, setChecked } from './lists.js';
 
@@ -311,8 +312,9 @@ const conflictToast = () => toast('This note was also changed on another device.
 /** The same field was changed here and on another device: theirs is kept as a separate note. */
 function conflictingCopy(theirs) {
   const now = Date.now();
-  // The copy has no reminder: the original keeps it, and the server would push both.
-  const { reminder, ...rest } = theirs;
+  // The copy has no reminder: the original keeps it, and the server would push both. The dashboard
+  // project belongs to the original too.
+  const { reminder, dashboard, ...rest } = theirs;
   return {
     ...rest,
     id: uid(),
@@ -328,18 +330,19 @@ function conflictingCopy(theirs) {
 /**
  * Change some fields of a note (pin, tags, notebook, trash) on top of its latest stored
  * version, so a stale in-memory copy never overwrites newer synced fields.
- * `patch(latest)` returns the fields to change.
+ * `patch(latest)` returns the fields to change. `revive: false` leaves a note deleted meanwhile alone.
  */
-async function patchNote(n, patch) {
+async function patchNote(n, patch, { revive = true } = {}) {
   await flushSave();
   const out = await writeNote(n.id, (stored) => {
+    if (!stored && !revive) return null;
     const latest = stored ? fixNote(stored) : n;
     return { ...latest, ...patch(latest), updatedAt: Math.max(Date.now(), (latest.updatedAt || 0) + 1) };
   });
   if (!out) return n;
   const mem = state.notes.find((x) => x.id === n.id);
   if (mem) { Object.assign(mem, out); showLocalEdits(mem); }
-  else state.notes.push(out);
+  else if (revive) state.notes.push(out);
   render();
   if (n.id === state.currentId) renderEditorChrome(mem || out);
   return mem || out;
@@ -1162,6 +1165,8 @@ function normalizeNote(raw, fallbackNb) {
     createdAt: Number(raw.createdAt) || Date.now(),
     updatedAt: Number(raw.updatedAt) || Date.now(),
     ...(validReminder(raw.reminder) ? { reminder: validReminder(raw.reminder) } : {}),
+    // Its dashboard project stays with the same note, not with one that gets a new id here.
+    ...(raw.id && raw.dashboard?.projectId ? { dashboard: { projectId: raw.dashboard.projectId, url: String(raw.dashboard.url || ''), sentAt: Number(raw.dashboard.sentAt) || 0 } } : {}),
   };
 }
 
@@ -1347,13 +1352,18 @@ function bindEvents() {
     if (act === 'export-md') download(`${safeFileName(n.title)}.md`, noteToMarkdown(n), 'text/markdown');
     if (act === 'print') window.print();
     if (act === 'duplicate') {
-      const { id, createdAt, updatedAt, reminder, ...rest } = n;
+      const { id, createdAt, updatedAt, reminder, dashboard, ...rest } = n;
       newNote({ ...rest, tags: [...n.tags], title: `${n.title || 'Untitled'} (copy)`, pinned: false });
     }
+  };
+  const dashboardNotes = {
+    latest: async (id) => { await flushSave(); return state.notes.find((x) => x.id === id); },
+    save: (id, dashboard) => patchNote({ id }, () => ({ dashboard }), { revive: false }),
   };
   $('#moreBtn').addEventListener('click', (e) => popMenu(e.currentTarget, [
     { label: validReminder(current()?.reminder) ? 'Reminder…' : 'Remind me…', icon: 'bell', onSelect: () => editReminder() },
     'sep',
+    ...dashboardItems(current(), dashboardNotes),
     { label: 'Duplicate', icon: 'notes', onSelect: () => noteAction('duplicate') },
     { label: 'Export as HTML', icon: 'download', onSelect: () => noteAction('export-html') },
     { label: 'Export as Markdown', icon: 'download', onSelect: () => noteAction('export-md') },

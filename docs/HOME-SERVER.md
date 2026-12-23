@@ -244,7 +244,9 @@ copy for your own apps: static files + JSON-file storage + sync + push.
 | Container keeps restarting | `docker compose logs betternotes`. |
 | Start over with empty server data | Back up first, this deletes the notes on the Pi: `docker compose rm -sf betternotes && docker volume rm betternotes_betternotes-data && docker compose up -d`. (Not `docker compose down -v`: that also deletes Pi-hole's settings.) Devices re-upload their local data on next sync. |
 
-Server settings (environment variables): `PORT`, `DATA_DIR`, `PUBLIC_DIR`, `AUDIOBOOKS_DIR`, `BN_TOKEN`, `BN_NAME`, `VAPID_SUBJECT`, `TZ`.
+Server settings (environment variables): `PORT`, `DATA_DIR`, `PUBLIC_DIR`, `AUDIOBOOKS_DIR`, `BN_TOKEN`, `BN_NAME`, `VAPID_SUBJECT`, `TZ`,
+`DASHBOARD_URL`, `DASHBOARD_API_TOKEN` (the last two are optional and turn on **Send to dashboard**, see
+[PI-3B-SETUP.md section 14](PI-3B-SETUP.md#14-send-notes-to-the-dashboard-optional)).
 In Docker, set `BN_AUDIOBOOKS` in `.env` (the folder on the Pi); it's mounted read-only at `/audiobooks` inside the container.
 For a USB stick, `BN_AUDIOBOOKS_SUBDIR` and `BN_AUDIOBOOKS_PROPAGATION` are set too (see PI-3B-SETUP.md section 13); Compose then sets
 `AUDIOBOOKS_DIR=/audiobooks/<BN_AUDIOBOOKS_SUBDIR>`.

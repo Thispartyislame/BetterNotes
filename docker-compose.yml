@@ -21,6 +21,12 @@ services:
       # Where the server looks for books inside the container. Normally just /audiobooks.
       # With a USB stick, BN_AUDIOBOOKS_SUBDIR names the stick's mount point inside BN_AUDIOBOOKS.
       AUDIOBOOKS_DIR: /audiobooks/${BN_AUDIOBOOKS_SUBDIR:-}
+      # "Send to dashboard" (optional). Off while either one is empty. See docs/PI-3B-SETUP.md, section 14.
+      DASHBOARD_URL: ${DASHBOARD_URL:-}
+      DASHBOARD_API_TOKEN: ${DASHBOARD_API_TOKEN:-}
+    extra_hosts:
+      # Lets the container reach a dashboard running on the Pi itself.
+      - "host.docker.internal:host-gateway"
     volumes:
       - betternotes-data:/data
       # Your audiobooks folder on the Pi, read-only. One folder (or one .m4b) per book.

@@ -1,10 +1,10 @@
 // Offline support + push notifications (timer alerts, mirrored to Apple Watch on iPhone).
-const CACHE = 'betternotes-v25'; // also VERSION in js/playlog.js
+const CACHE = 'betternotes-v26'; // also VERSION in js/playlog.js
 const ASSETS = [
   './', './index.html', './styles.css', './icon.svg', './icon-180.png', './icon-192.png', './icon-512.png', './manifest.webmanifest',
   './js/app.js', './js/db.js', './js/sanitize.js', './js/enex.js', './js/api.js', './js/sync.js', './js/push.js',
   './js/timer.js', './js/exercises.js', './js/workouts.js', './js/books.js', './js/downloads.js', './js/audiometa.js', './js/icons.js', './js/ui.js',
-  './js/records.js', './js/chart.js', './js/pages.js', './js/lists.js', './js/reminders.js', './js/undo.js', './js/keepalive.js', './js/playlog.js',
+  './js/records.js', './js/chart.js', './js/pages.js', './js/lists.js', './js/reminders.js', './js/undo.js', './js/keepalive.js', './js/playlog.js', './js/dashboard.js',
 ];
 
 self.addEventListener('install', (e) => {
