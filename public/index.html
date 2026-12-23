@@ -231,9 +231,14 @@
         <label>Skip back<select class="text-input" name="skipBack"><option value="5">5 seconds</option><option value="10">10 seconds</option><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="45">45 seconds</option><option value="60">60 seconds</option></select></label>
         <label>Skip forward<select class="text-input" name="skipFwd"><option value="10">10 seconds</option><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="45">45 seconds</option><option value="60">60 seconds</option><option value="90">90 seconds</option></select></label>
       </div>
+      <label id="carReadyRow" class="set-switch" hidden><span class="set-dl-text"><span>Keep ready for the car</span><span id="carReadyHint" class="hint">Helps the car’s Play button work for up to 30 minutes after a pause. Uses a little more battery while paused.</span></span><input type="checkbox" name="carReady" aria-describedby="carReadyHint"></label>
       <div class="set-dl">
         <div class="set-dl-text"><span>Downloads</span><span id="dlUsage" class="hint">None</span></div>
         <button type="button" id="dlRemoveAll" class="ghost small" hidden><span data-icon="trash" data-icon-size="16"></span>Remove all downloads</button>
+      </div>
+      <div class="set-dl">
+        <div class="set-dl-text"><span>Playback log</span><span class="hint">What the player did, to find out why a book stopped.</span></div>
+        <button type="button" id="playLogBtn" class="ghost small" aria-label="Open playback log">Open</button>
       </div>
     </section>
     <div class="set-foot"><span id="settingsSaved" class="small muted" role="status" aria-live="polite">Changes save as you make them.</span><button class="primary" type="submit">Done</button></div>

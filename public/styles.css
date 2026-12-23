@@ -1057,6 +1057,18 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
 .set-dl-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 200px; }
 .set-dl-text > span:first-child { font-weight: 600; }
 .set-dl button { flex: none; display: inline-flex; align-items: center; gap: 6px; }
+.form .set-switch { flex-direction: row; align-items: center; gap: 12px; min-height: 44px; font-weight: 400; cursor: pointer; }
+.form .set-switch[hidden] { display: none; }
+.set-switch input { flex: none; width: 22px; height: 22px; margin: 0; }
+
+/* Playback log (js/playlog.js) */
+.play-log-list { max-height: min(56dvh, 460px); overflow-y: auto; overscroll-behavior: contain; font-size: 13px; line-height: 1.4; }
+.play-log-list .set-h { position: sticky; top: 0; padding: 6px 0; background: var(--bg); }
+.play-log-list ul { list-style: none; margin: 0 0 8px; padding: 0; }
+.play-log-list li { display: flex; gap: 12px; padding: 5px 0; border-top: 1px solid var(--border); }
+.play-log-list time { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+.play-log-list li span { min-width: 0; overflow-wrap: anywhere; }
+.play-log-status { margin: 0; }
 
 /* Mini player */
 .bk-mini { display: flex; align-items: center; gap: 4px; background: var(--bg); border-top: 1px solid var(--border); padding: 8px 12px 10px; position: relative; }

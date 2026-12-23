@@ -9,6 +9,7 @@ import { icon, hydrateIcons } from './icons.js';
 import { toast, closeToast, confirmSheet, promptSheet, popMenu, initChrome } from './ui.js';
 import { initPages } from './pages.js';
 import { validReminder, isActive, isOverdue, describe as describeReminder, fmtWhen, reminderSheet, createReminderClock, closeReminderNotification } from './reminders.js';
+import { openPlayLog } from './playlog.js';
 import { createHistory } from './undo.js';
 import { toggleList, kindAtSelection, enterOnEmptyItem, wrapLooseLine, indentList, untickEmptyAfterEnter, checklistShortcut, toggleCheckedInSelection, boxAt, setChecked } from './lists.js';
 
@@ -1600,6 +1601,7 @@ function bindEvents() {
   $('#syncLine').addEventListener('click', (e) => { if (e.target.closest('button')) openSettings('sync'); });
   $('#settingsForm').addEventListener('change', saveSetting);
   $('#settingsForm').addEventListener('submit', (e) => { e.preventDefault(); saveSetting({ target: e.target.token }); $('#settingsDialog').close(); });
+  $('#playLogBtn').addEventListener('click', openPlayLog);
   $('#settingsClose').addEventListener('click', () => $('#settingsDialog').close());
   // A click on the backdrop closes it too. Every change is already saved.
   $('#settingsDialog').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
@@ -1941,6 +1943,8 @@ async function openSettings(section) {
   f.rest.value = String(settings().rest);
   f.skipBack.value = store.get('bn.skipBack', '15');
   f.skipFwd.value = store.get('bn.skipFwd', '30');
+  f.carReady.checked = books.carReady.get();
+  $('#carReadyRow').hidden = !books.carReady.supported;
   f.token.value = getToken();
   $('#settingsSaved').textContent = 'Changes save as you make them.';
   const dlg = $('#settingsDialog');
@@ -1988,6 +1992,7 @@ function saveSetting(e) {
   else if (el.name === 'rest') store.set('bn.rest', v);
   else if (el.name === 'skipBack') store.set('bn.skipBack', v);
   else if (el.name === 'skipFwd') store.set('bn.skipFwd', v);
+  else if (el.name === 'carReady') books.carReady.set(el.checked);
   else if (el.name === 'token') {
     if (v.trim() === getToken()) return;
     setToken(v.trim());
