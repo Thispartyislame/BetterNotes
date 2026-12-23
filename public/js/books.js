@@ -369,6 +369,7 @@ export function initBooks(ctx) {
     cur.track = i;
     pendingSeek = pos;
     pausedAt = 0; // the pause belonged to the previous spot: no auto-rewind here
+    endWatch();
     wantPlay = play; // Play or Pause pressed while this loads changes it
     // Only restoring, with nothing to stream from: don't point the player at a URL that can only
     // fail. Pressing play does try: "offline" is only what we knew last time.
@@ -446,8 +447,14 @@ export function initBooks(ctx) {
     else render();
   }
 
-  /** Start the player. No await before audio.play() (see the top of this section). */
-  function startAudio({ retry = false } = {}) {
+  /**
+   * Start the player. No await before audio.play() (see the top of this section).
+   * retry: the second go after a refusal. recovery: our own restart of a stuck book (checkPlay).
+   */
+  let startNo = 0;
+  function startAudio({ retry = false, recovery = '' } = {}) {
+    const no = ++startNo;
+    const before = playState();
     wantPlay = true;
     waiting = null;
     const rewind = pausedAt && pendingSeek == null && Date.now() - pausedAt > AUTO_REWIND_AFTER;
@@ -458,8 +465,11 @@ export function initBooks(ctx) {
     const started = audio.play();
     if (rewind) audio.currentTime = Math.max(0, audio.currentTime - AUTO_REWIND);
     keep?.prime();
-    log(`book: play${retry ? ' (second try)' : ''}`);
+    markStill();
+    log(`book: play${recovery ? ` (${recovery})` : retry ? ' (second try)' : ''}`);
+    if (!recovery) watchPlay(before);
     started?.then(() => log('book: play accepted'), (err) => {
+      if (no !== startNo) return; // a newer play() replaced this one
       asked = false;
       log(`book: play refused, ${err.name}`);
       nowPlaying();
@@ -473,6 +483,91 @@ export function initBooks(ctx) {
       if (err.name === 'NotSupportedError' || audio.error) return;
       toast(err.name === 'NotAllowedError' ? 'Tap play to start listening.' : 'Couldn’t start playing. Try again.', 4000);
     });
+  }
+
+  /* With the phone locked, iOS can say the book plays while its time stands still, or while the
+   * audio session isn't active and nothing is heard. So every play is watched for a moment: once per
+   * press it's paused and played again, and if that doesn't help its file is loaded again, once. */
+  const STUCK = 2500;
+  const NO_SESSION = 1000;
+  const REPORTS = [2000, 6000]; // after a play in the background, for the playback log
+  let still = null; // where the book stood when it was started; NaN: seeking; null: it has moved since
+  let watch = null;
+  let restarting = false; // our own pause and play: not a pause to anyone else
+  const markStill = () => { still = audio.seeking ? NaN : audio.currentTime; };
+  const playState = () => `session ${session ? `${session.state}, type ${session.type}` : 'unknown'}, ready ${audio.readyState}${audio.paused ? ', paused' : ''}`;
+
+  /** Has time passed in the book since it was started? 'playing' alone doesn't prove that. */
+  function hasMoved() {
+    if (still === null) return true;
+    if (audio.paused || audio.seeking || loading() || !(audio.currentTime > still + 0.05)) return false;
+    still = null;
+    retried = '';
+    keep?.bookPlaying(); // only now, so there's sound all the way
+    return true;
+  }
+
+  function watchPlay(before) {
+    endWatch();
+    const now = Date.now();
+    const pos = position();
+    // ready: how long it could have been playing, counted only while the page itself runs.
+    watch = { at: now, tick: now, from: pos, last: pos, hidden: document.visibilityState === 'hidden', reports: 0, ready: 0, replayed: false, reloaded: false, told: false, timer: setInterval(checkPlay, 500) };
+    if (watch.hidden) log(`book: at the press: at ${pos.toFixed(1)} s, ${before}`);
+  }
+  function endWatch() {
+    clearInterval(watch?.timer);
+    watch = null;
+  }
+  function reportPlay(note = '') {
+    const pos = position();
+    const moved = pos - watch.from;
+    const now = pos - watch.last;
+    watch.last = pos;
+    const how = moved < 0.2 ? 'not moving' : `moved ${moved.toFixed(1)} s${now < 0.2 ? ', not moving now' : ''}`;
+    const rate = audio.playbackRate === 1 ? '' : `, speed ${audio.playbackRate}`;
+    log(`book: ${((Date.now() - watch.at) / 1000).toFixed(1)} s after the press${note}: ${how}, ${playState()}${rate}`);
+  }
+
+  function checkPlay() {
+    const w = watch;
+    const now = Date.now();
+    const ran = Math.min(now - w.tick, 1000); // more than that: the page was frozen or slowed down
+    w.tick = now;
+    if (Number.isNaN(still) && !audio.seeking) markStill();
+    const moved = hasMoved();
+    if (w.hidden && now - w.at >= REPORTS[w.reports]) {
+      while (now - w.at >= REPORTS[w.reports]) w.reports++;
+      reportPlay();
+    }
+    const reported = !w.hidden || w.reports >= REPORTS.length;
+    // Paused, still loading or buffering, seeking, in a call, fading out: that's not stuck.
+    const able = wantPlay && !audio.paused && !audio.ended && !audio.error && !loading() && !fading
+      && !audio.seeking && audio.readyState >= 3 && !interrupted();
+    w.ready = able ? w.ready + ran : 0;
+    const noSession = !!session && session.state !== 'active' && document.visibilityState === 'hidden';
+    if (!w.replayed && ((!moved && w.ready >= STUCK) || (noSession && w.ready >= NO_SESSION))) {
+      const why = noSession ? 'audio session not active' : 'time stands still';
+      w.replayed = true;
+      w.ready = 0;
+      restarting = true;
+      audio.pause();
+      startAudio({ retry: true, recovery: `again, ${why}` });
+    } else if (!moved && w.ready >= STUCK) {
+      if (w.reloaded) {
+        log('book: still stuck, left alone until the next press');
+        clearInterval(w.timer);
+        return;
+      }
+      w.reloaded = true;
+      w.ready = 0;
+      restarting = true;
+      pendingSeek = position();
+      setSource(audio.getAttribute('src'), loadedSeq);
+      startAudio({ retry: true, recovery: 'file loaded again, time stands still' });
+    } else if (reported && (audio.paused || now - w.at > 60_000 || (moved && (w.replayed || !noSession || w.ready >= NO_SESSION)))) {
+      clearInterval(w.timer);
+    }
   }
 
   /** Play. Safe to call when already playing: it never pauses (the car may repeat the command). */
@@ -498,6 +593,7 @@ export function initBooks(ctx) {
   let asked = false; // play() was called here, rather than iOS carrying on by itself
   function pause(by = 'you') {
     const was = isGoing();
+    endWatch();
     wantPlay = false;
     waiting = null;
     pausedBy = by;
@@ -563,6 +659,7 @@ export function initBooks(ctx) {
     t = Math.max(0, t);
     if (pendingSeek != null) pendingSeek = t;
     else audio.currentTime = t;
+    if (watch) watch.from = watch.last = t;
     if (pausedAt) pausedAt = Date.now(); // moved on purpose: play from exactly here
     nowPlaying();
     renderDynamic();
@@ -701,6 +798,7 @@ export function initBooks(ctx) {
   let raf = 0;
   let lastPrepare = 0;
   audio.addEventListener('timeupdate', () => {
+    hasMoved();
     if (!raf) raf = requestAnimationFrame(() => { raf = 0; renderDynamic(); });
     if (!cur || loading()) return;
     // The page isn't drawn while the phone is locked, so the lock screen and car follow from here.
@@ -717,7 +815,9 @@ export function initBooks(ctx) {
     if (Date.now() - lastPrepare > SAVE_EVERY) { lastPrepare = Date.now(); prepareNearby(); } // a file nearby may have just been downloaded
   });
   audio.addEventListener('play', () => {
-    if (!asked) log('book: started again by the system');
+    restarting = false;
+    markStill();
+    if (!asked) { log('book: started again by the system'); watchPlay(playState()); }
     asked = false;
     if (!audio.paused) pausedBy = '';
     pausedAt = 0;
@@ -733,8 +833,6 @@ export function initBooks(ctx) {
   });
   audio.addEventListener('playing', () => {
     log('book: playing');
-    if (!audio.paused) keep?.bookPlaying(); // only now, so there's sound all the way
-    retried = '';
     prepareNearby();
     registerActions(); // iOS can drop them when the audio session changes hands
     nowPlaying(); // also after buffering, when the shown position had run ahead
@@ -742,6 +840,10 @@ export function initBooks(ctx) {
   // The system pauses the player by itself for a call or another app: wantPlay is left alone, and
   // Play from the lock screen or car carries on.
   audio.addEventListener('pause', () => {
+    const ours = restarting;
+    restarting = false;
+    if (ours && !audio.paused) return;
+    if (audio.paused) endWatch();
     if (audio.paused) pausedAt = Date.now();
     log(`book: paused by ${audio.ended ? 'reaching the end of the file' : pausedBy || 'the system'}`);
     systemPausedAt = systemPaused() ? Date.now() : 0;
@@ -752,7 +854,8 @@ export function initBooks(ctx) {
     renderDynamic();
     nowPlaying();
   });
-  audio.addEventListener('seeked', () => { saveProgress(true); nowPlaying(); });
+  audio.addEventListener('seeking', () => { if (still !== null) still = NaN; });
+  audio.addEventListener('seeked', () => { if (still !== null) markStill(); saveProgress(true); nowPlaying(); });
   audio.addEventListener('durationchange', () => nowPlaying());
   audio.addEventListener('ratechange', () => { renderDynamic(); nowPlaying(); });
   audio.addEventListener('ended', () => {
@@ -780,6 +883,14 @@ export function initBooks(ctx) {
   });
   window.addEventListener('pagehide', () => saveProgress(true));
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveProgress(true); });
+  // How a play from the lock screen or car went, up to the unlock (after 'app visible' in the log).
+  document.addEventListener('visibilitychange', () => {
+    if (!watch) return;
+    watch.ready = 0; // give it a moment to come round by itself
+    if (document.visibilityState !== 'visible' || !watch.hidden || watch.told) return;
+    watch.told = true;
+    reportPlay(', app visible');
+  });
 
   /* ---------- lock screen / headphones / watch / car ---------- */
   // Title, length and position are those of the chapter, like the player's own slider. Everything
@@ -923,7 +1034,7 @@ export function initBooks(ctx) {
   function registerActions() {
     if (!ms) return;
     const set = (a, fn) => {
-      const run = (d) => { log(`car or lock screen: ${a} (book ${audio.paused ? 'paused' : 'playing'})`); fn(d); };
+      const run = (d) => { log(`car or lock screen: ${a} (book ${audio.paused ? 'paused' : 'playing'}, app ${document.visibilityState})`); fn(d); };
       try { ms.setActionHandler(a, run); } catch { /* unsupported */ }
     };
     set('play', () => { resume(); });
@@ -1242,6 +1353,7 @@ export function initBooks(ctx) {
   function closePlayer() {
     dismissed = true;
     saveProgress(true);
+    endWatch();
     wantPlay = false;
     pausedBy = 'closing the player';
     audio.pause();
