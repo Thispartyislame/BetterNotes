@@ -17,6 +17,11 @@ services:
       BN_TOKEN: ${BN_TOKEN:-}
       BN_NAME: ${BN_NAME:-BetterNotes}
       VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@betternotes.local}
+      # Claude connector (optional). Off while these are empty. See docs/CLAUDE-CONNECTOR.md.
+      # It listens on port 8090 inside Docker only; don't add 8090 to "ports" above.
+      MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-}
+      MCP_PASSWORD: ${MCP_PASSWORD:-}
+      MCP_APP_URL: ${MCP_APP_URL:-}
       TZ: ${TZ:-America/New_York}
       # Where the server looks for books inside the container. Normally just /audiobooks.
       # With a USB stick, BN_AUDIOBOOKS_SUBDIR names the stick's mount point inside BN_AUDIOBOOKS.
@@ -35,6 +40,33 @@ services:
         bind:
           create_host_path: true
           propagation: ${BN_AUDIOBOOKS_PROPAGATION:-rprivate}
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+  # Puts the Claude connector, and only that, on the internet through Tailscale Funnel, under a Tailscale
+  # name of its own. The Pi's own Tailscale addresses are not touched. Optional: it only starts when
+  # COMPOSE_PROFILES in .env includes "claude". Turn it off with: docker compose stop claude-tunnel
+  claude-tunnel:
+    image: tailscale/tailscale:stable
+    container_name: claude-tunnel
+    profiles: [claude]
+    restart: unless-stopped
+    depends_on:
+      - betternotes
+    environment:
+      TS_HOSTNAME: betternotes-claude
+      TS_AUTHKEY: ${TS_AUTHKEY:-}          # needed for the first start only
+      TS_AUTH_ONCE: "true"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/serve.json  # what is public: port 443, passed on to betternotes:8090
+      TS_USERSPACE: "true"                 # no access to the Pi's network settings
+      TS_ACCEPT_DNS: "false"
+    volumes:
+      - claude-tunnel-state:/var/lib/tailscale
+      - ./tunnel:/config:ro
     logging:
       driver: json-file
       options:
@@ -71,4 +103,5 @@ services:
 
 volumes:
   betternotes-data:
+  claude-tunnel-state:
   pihole-data:

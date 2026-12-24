@@ -128,4 +128,5 @@ scripts/backup.sh, restore.sh, install-backup-cron.sh  Backups on the Pi
 scripts/windows/        PowerShell scripts that copy backups to a Windows PC
 docs/HOME-SERVER.md     Raspberry Pi plan & setup guide
 docs/PI-QUICKSTART.md   Short Pi setup, incl. backups to your PC
+docs/CLAUDE-CONNECTOR.md  Let Claude chat search, read, create and add to your notes (optional)
 ```

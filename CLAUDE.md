@@ -32,7 +32,13 @@ public/            web app, plain ES modules, no build step
   sw.js            offline cache + push handler
 server/server.js   static files, /api/sync, /api/push/*, /api/books*, /api/health
 server/books.js    audiobook folder scanner + HTTP Range streaming
-docs/              HOME-SERVER.md (overall plan), PI-3B-SETUP.md (step-by-step for the Pi 3B)
+server/mcp.js      Claude connector: separate listener (port 8090) with /mcp and its login, off unless configured
+  mcp-auth.js      OAuth login (oidc-provider);  mcp-tools.js  the tools;  notes.js  note reads/writes for them
+  markdown.js      Markdown <-> the editor's HTML
+  test/            node --test suite for the connector
+tunnel/serve.json  what Tailscale Funnel makes public: only the connector
+docs/              HOME-SERVER.md (overall plan), PI-3B-SETUP.md (step-by-step for the Pi 3B),
+                   CLAUDE-CONNECTOR.md (Claude chat access to notes)
 ```
 
 ## Contracts that cross agent boundaries
@@ -49,10 +55,14 @@ These must change **together**. The orchestrator sequences them and tells both a
 - Records carry `id` and `updatedAt`. Every write goes through `db.save` / `db.remove` so it syncs (last edit wins).
 - Sanitize any HTML from outside (paste, import, server) with `sanitize.js`.
 - The Pi 3B has 1 GB RAM: avoid loading whole audio files into memory, keep dependencies minimal, use multi-arch images.
-- Server dependencies: only `web-push`. Ask before adding more.
+- Server dependencies: `web-push`; for the Claude connector `@modelcontextprotocol/server`, `@modelcontextprotocol/node`,
+  `zod`, `oidc-provider`, `marked` and `parse5` (loaded only when it's on). Ask before adding more.
+- The connector's port is public. Never add app routes to `mcp.js`, never publish 8090, and never log note contents.
+  Server code changes notes only through `recordStore` in `server.js`, so sync and conflicts keep working.
 - Never commit `.env`, `server/data/`, `backups/` or audiobooks.
 
 ## Running and testing
 - Server: `cd server && npm install && DATA_DIR=<tmp> PORT=8124 AUDIOBOOKS_DIR=<dir> node server.js`
+- Connector tests: `cd server && npm test` (starts real servers on free ports with temporary data).
 - Browser tests: Playwright and Chromium are preinstalled (`require('playwright')`). Write test scripts in the scratchpad, not the repo.
 - Docker: `docker compose build`. In the cloud sandbox, `npm ci` inside the build can't reach the registry. That's a sandbox limit, not a bug.
