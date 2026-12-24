@@ -118,6 +118,29 @@ async function applyChange(c) {
   index.items[key] = { store: c.store, id: c.id, rev: nextSeq(), updatedAt, deleted };
 }
 
+async function saveIndex() {
+  if (index.seq === savedSeq) return;
+  await writeJSON(indexFile, index);
+  savedSeq = index.seq;
+}
+
+// Records for code on the server that reads or changes them itself (the Claude connector). Writes are
+// changes like those a device syncs: same checks, same queue, and every device gets them.
+const recordStore = {
+  list: (store) => Object.values(index.items).filter((it) => it.store === store && !it.deleted).map(({ id, updatedAt }) => ({ id, updatedAt })),
+  async read(store, id) {
+    if (!Object.hasOwn(index.items, `${store}:${id}`) || index.items[`${store}:${id}`].deleted) return null;
+    return readJSON(recordPath(store, id), null);
+  },
+  /** Read-modify-write: `fn` gets the record (or null) and returns the new one, with a later updatedAt. */
+  write: (store, id, fn) => exclusive(async () => {
+    const record = fn(await recordStore.read(store, id));
+    await applyChange({ store, id, updatedAt: record.updatedAt, record });
+    await saveIndex();
+    return record;
+  }),
+};
+
 async function sync(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw Object.assign(new Error('Invalid sync request'), { status: 400 });
   return exclusive(async () => {
@@ -138,10 +161,7 @@ async function sync(body) {
       if (key) stale.add(key);
     }
     // Also when an earlier request failed halfway (disk full): never hand out a cursor that isn't on disk.
-    if (index.seq !== savedSeq) {
-      await writeJSON(indexFile, index);
-      savedSeq = index.seq;
-    }
+    await saveIndex();
     const items = Object.entries(index.items).filter(([key, it]) => it.rev > cursor || stale.has(key)).map(([, it]) => it);
     // 0 is lower than what the device sent, which makes it check our serverId again right away.
     return { since: cursor, cursor: rolledBack ? 0 : index.seq, items };
@@ -462,6 +482,27 @@ async function handle(req, res) {
   }
 }
 
+/* ---------------- Claude connector ---------------- */
+// Optional, on its own port (see mcp.js). Loaded only when it's set up, and if it can't start the app runs without it.
+
+async function startClaudeConnector() {
+  const { readSettings, startConnector } = await import('./mcp.js');
+  const settings = readSettings(process.env);
+  if (settings.off !== undefined) return log(`Claude connector: off${settings.off ? `. ${settings.off}` : ''}`);
+  const [{ createNotes }, { noteTools }] = await Promise.all([import('./notes.js'), import('./mcp-tools.js')]);
+  const tokensFile = path.join(DATA_DIR, 'mcp-tokens.json');
+  const notes = createNotes({ store: recordStore, appUrl: (process.env.MCP_APP_URL || '').trim().replace(/\/+$/, '') });
+  const connector = await startConnector({
+    ...settings,
+    port: Number(process.env.MCP_PORT) || 8090,
+    tools: [...noteTools(notes)],
+    file: { read: () => readJSON(tokensFile, null), write: (data) => writeJSON(tokensFile, data) },
+    version: VERSION,
+    log,
+  });
+  log(`Claude connector: on, ${settings.url}/mcp on :${connector.address().port}`);
+}
+
 await init();
 const server = http.createServer((req, res) => {
   handle(req, res).catch((err) => {
@@ -477,5 +518,6 @@ server.listen(PORT, () => {
   log(`Audiobooks folder: ${BOOKS_DIR}${existsSync(BOOKS_DIR) ? '' : ' (not found: mount your audiobooks there)'}`);
   library.ensure(true).catch((err) => log('Audiobook scan failed', err.message));
   loadReminders().catch((err) => log('Reminder scan failed', err.message));
+  if (process.env.MCP_PUBLIC_URL || process.env.MCP_PASSWORD) startClaudeConnector().catch((err) => log('Claude connector: could not start', err.message));
 });
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { log('Shutting down'); server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 3000).unref(); });
