@@ -1302,3 +1302,16 @@ svg.entry-info { display: inline-block; vertical-align: -3px; margin-left: 6px; 
   .rem-pick { min-height: 52px; }
 }
 #sortSelect[hidden] { display: none; }
+
+/* ================= Send to dashboard (js/dashboard.js) ================= */
+.dash-groups { max-height: 50dvh; overflow-y: auto; overscroll-behavior: contain; }
+.dash-group { display: flex; flex: none; align-items: center; gap: 12px; min-height: 48px; padding: 10px 14px; cursor: pointer; }
+.dash-group input { flex: none; width: 18px; height: 18px; margin: 0; }
+.dash-group:has(:checked) { background: var(--accent-soft); font-weight: 600; }
+.dash-group:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.dash-group input:focus-visible { outline: none; }
+.dash-dot { flex: none; width: 12px; height: 12px; border-radius: 50%; background: var(--muted); }
+.dash-name { min-width: 0; overflow-wrap: anywhere; }
+.dash-sheet .sheet-actions button { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
+.dash-sheet .sheet-body { overflow-wrap: anywhere; }
+@media (hover: hover) { .dash-group:not(:has(:checked)):hover { background: var(--hover); } }

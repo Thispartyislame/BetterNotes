@@ -27,10 +27,11 @@ public/            web app, plain ES modules, no build step
   js/exercises.js  built-in exercises and routines (data)
   js/timer.js      timer engine;  js/push.js  Web Push (Apple Watch alerts)
   js/books.js      audiobook gallery and player;  js/audiometa.js  ID3/MP4 tag reader (also used by the server)
+  js/dashboard.js  "Send to dashboard": turns a note into a project in the owner's separate dashboard app
   js/db.js         IndexedDB + sync outbox;  js/sync.js, api.js  sync client
   js/enex.js, sanitize.js   Evernote import, HTML sanitizer
   sw.js            offline cache + push handler
-server/server.js   static files, /api/sync, /api/push/*, /api/books*, /api/health
+server/server.js   static files, /api/sync, /api/push/*, /api/books*, /api/bridge/dashboard*, /api/health
 server/books.js    audiobook folder scanner + HTTP Range streaming
 server/mcp.js      Claude connector: separate listener (port 8090) with /mcp and its login, off unless configured
   mcp-auth.js      OAuth login (oidc-provider);  mcp-tools.js  the tools;  notes.js  note reads/writes for them
@@ -45,9 +46,9 @@ docs/              HOME-SERVER.md (overall plan), PI-3B-SETUP.md (step-by-step f
 
 These must change **together**. The orchestrator sequences them and tells both agents the exact shape.
 - **Synced stores:** `SYNCED` in `public/js/db.js` must match `STORES` in `server/server.js`. Adding a store also needs a DB `VERSION` bump.
-- **API shapes:** `/api/sync` (`{cursor, changes:[{store,id,deleted,updatedAt,record}]}`), `/api/push/*`, `/api/books*`, `/api/health`.
+- **API shapes:** `/api/sync` (`{cursor, changes:[{store,id,deleted,updatedAt,record}]}`), `/api/push/*`, `/api/books*`, `/api/bridge/dashboard*` (relay to the dashboard app; its token stays on the server), `/api/health`.
 - **`public/js/audiometa.js`** is imported by the server too: keep it free of DOM and browser-only APIs at module load.
-- **Environment variables:** `server.js` reads them, `docker-compose.yml` and `.env.example` pass and document them.
+- **Environment variables:** `server.js` reads them, `docker-compose.yml` and `.env.example` pass and document them. `DASHBOARD_URL` + `DASHBOARD_API_TOKEN` turn on Send to dashboard (off when either is empty).
 - **Service worker:** a new or renamed file in `public/` goes into `ASSETS` in `public/sw.js`, and `CACHE` gets a version bump.
 
 ## Conventions

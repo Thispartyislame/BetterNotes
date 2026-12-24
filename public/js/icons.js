@@ -60,6 +60,8 @@ export const ICONS = {
   'chevron-right': line('M9 5l7 7-7 7'),
   'chevron-down': line('M6 9l6 6 6-6'),
   'chevron-up': line('M6 15l6-6 6 6'),
+  send: line('M20.5 3.5L10 14M20.5 3.5L14 20.5l-4-6.5-6.5-4z'),
+  external: line('M14 4h6v6M20 4l-9 9M17.5 13.5V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8.5a2 2 0 0 1 2-2h4.5'),
   check: line('M5 12.5l4.5 4.5L19 7.5'),
   undo: line('M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11'),
   redo: line('M15 14l5-5-5-5M20 9H9.5a5.5 5.5 0 0 0 0 11H13'),

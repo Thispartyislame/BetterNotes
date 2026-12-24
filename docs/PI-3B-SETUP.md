@@ -428,12 +428,67 @@ and you lose your place. Adding and removing other books is fine.
 Laptop leftovers are ignored: Mac's `._…` and `.DS_Store` files (anything starting with a dot) and Windows'
 `System Volume Information` and `$RECYCLE.BIN` folders.
 
+## 14. Send notes to the dashboard (optional)
+
+If you also run the dashboard app on this Pi (port 8081), BetterNotes can turn a note into a dashboard project.
+Skip this section if you don't; nothing changes until you set it up.
+
+**What gets sent:** the note's title, its first paragraph, its unticked checklist items (as tasks) and a link back to the
+note. It's one-way: ticking tasks in the dashboard never edits the note.
+
+1. **Update the dashboard first**, to the version that can receive notes from BetterNotes.
+2. **Check the dashboard's settings:**
+   ```bash
+   sudo nano /etc/dashboard/dashboard.env
+   ```
+   - `DASHBOARD_API_TOKEN` must have a value. If it's empty, make one with `openssl rand -hex 24`. You need the same value in step 4.
+   - Add `DASHBOARD_PUBLIC_URL`: the address you open the dashboard at on your phone, which is its Tailscale HTTPS
+     address on port 8443 (`tailscale serve status` lists your addresses). Without it, **Open in dashboard** points at an
+     address that only works on the Pi.
+     ```ini
+     DASHBOARD_PUBLIC_URL=https://pi.<tailnet>.ts.net:8443
+     ```
+3. **Restart the dashboard:**
+   ```bash
+   sudo systemctl restart dashboard
+   ```
+4. **Tell BetterNotes about it.** Run `cd ~/BetterNotes && nano .env` and add these two lines:
+   ```ini
+   DASHBOARD_URL=http://host.docker.internal:8081
+   DASHBOARD_API_TOKEN=<the same token as in step 2>
+   ```
+   Keep `host.docker.internal` as it is: it means "the Pi itself" from inside the container. Then:
+   ```bash
+   docker compose up -d
+   ```
+   If your BetterNotes is older than this feature, use `git pull && docker compose up -d --build` instead.
+5. **Try it.** Close and reopen BetterNotes, open a note, tap **⋯ → Send to dashboard** and pick a group.
+   The project should appear in the dashboard.
+
+> **Don't expose port 8081 to the internet:** no port forwarding on your router. Use Tailscale to reach the dashboard
+> away from home. Treat the token like a password.
+>
+> Set a BetterNotes server password too (`BN_TOKEN`, step 7). Without one, anyone who can open BetterNotes on your network
+> can also send projects to the dashboard.
+
+**To turn it off,** empty both lines in `.env` and run `docker compose up -d`.
+
+**If it doesn't work,** run this check on the Pi. It asks the dashboard for its groups from inside the BetterNotes
+container, and doesn't print the token:
+
+```bash
+cd ~/BetterNotes
+docker compose exec betternotes node -e 'fetch(process.env.DASHBOARD_URL.replace(/[/]+$/, "") + "/api/v1/groups", {redirect: "manual", signal: AbortSignal.timeout(10000), headers: {Authorization: "Bearer " + process.env.DASHBOARD_API_TOKEN}}).then(r => console.log("Dashboard answered:", r.status), e => console.log("No answer:", e.cause?.code || e.name))'
+```
+
+`Dashboard answered: 200` means the connection and token are fine. For anything else, see the table below.
+
 ## Troubleshooting
 
 | Problem | Fix |
 |---|---|
 | `address already in use` for port 53 | Something else is a DNS server. Run `sudo ss -tulpn \| grep ':53 '` to see what, and stop or disable it. |
-| `address already in use` for port 80 | Set `PIHOLE_WEB_PORT=8081` in `.env`, run `docker compose up -d`, then use `http://PI_IP:8081/admin`. |
+| `address already in use` for port 80 | Set `PIHOLE_WEB_PORT=8082` in `.env`, run `docker compose up -d`, then use `http://PI_IP:8082/admin`. (Not 8081: the dashboard in section 14 uses it.) |
 | The build stops with "Killed" | Not enough memory. Redo step 4, then `docker compose up -d --build` again. |
 | `no space left on device`, or the SD card is nearly full (`df -h /`) | `docker image prune -f && docker builder prune -f`, then `sudo apt clean`, then try again. Old `before-restore-*` files in `~/BetterNotes/backups` can go too. Don't use `docker system prune`: it also removes stopped containers. |
 | Can't log in to Pi-hole | Set `FTLCONF_webserver_api_password` in `.env` (letters and digits only; `$` and `#` have a special meaning there), then `docker compose up -d`. |
@@ -444,6 +499,9 @@ Laptop leftovers are ignored: Mac's `._…` and `.DS_Store` files (anything star
 | `docker compose up` says `is not a shared or slave mount` | Remove the `BN_AUDIOBOOKS_PROPAGATION` line from `.env` and run `docker compose up -d`. Books still work, but after swapping the stick run `docker compose restart betternotes`. |
 | A big `.m4b` won't copy onto the stick | The stick is FAT32 (4 GB file limit). Reformat it as exFAT on your laptop (section 13). |
 | Lightning bolt / under-voltage warning | `vcgencmd get_throttled` should say `throttled=0x0`. Use the official 2.5 A supply; a hard drive (not a flash stick) may need a powered USB hub. |
+| No **Send to dashboard** in the note's **⋯** menu | Close and reopen the app. Still missing? Check that both `DASHBOARD_` lines in `~/BetterNotes/.env` have a value and no `#` in front, then `docker compose up -d`. `curl -s http://localhost:8080/api/health` should include `"dashboard":true`; if it has no `dashboard` at all, update BetterNotes (section 12). |
+| Sending a note says the dashboard can't be reached, or the section 14 check says `No answer` | Check it's running: `systemctl status dashboard`. Then `sudo ss -tlnp \| grep 8081`: if it shows only `127.0.0.1:8081`, the dashboard accepts connections only from the Pi itself, not from Docker. It has to listen on an address Docker can reach. If that looks right, a firewall on the Pi may be blocking Docker from port 8081. |
+| Sending a note says the token is wrong, or the section 14 check says `401` | `DASHBOARD_API_TOKEN` must be identical in `/etc/dashboard/dashboard.env` and `~/BetterNotes/.env`. Then run `sudo systemctl restart dashboard` and, in `~/BetterNotes`, `docker compose up -d`. A `503` means the dashboard has no token set. |
 | BetterNotes says **Needs server password** | Paste `BN_TOKEN` from `.env` into **Settings → Sync → Server password**. |
 | `pi.local` doesn't work | Use `PI_IP` instead. Some Windows and Android devices don't support `.local` names. |
 | Everything is slow | `docker stats` shows what's using memory. Make sure you installed the **Lite** OS. |

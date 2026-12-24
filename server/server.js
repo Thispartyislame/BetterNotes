@@ -19,12 +19,18 @@ const TOKEN = process.env.BN_TOKEN || '';
 const NAME = process.env.BN_NAME || 'BetterNotes';
 const VAPID_SUBJECT = process.env.VAPID_SUBJECT || 'mailto:admin@betternotes.local';
 const MAX_BODY = 200 * 1024 * 1024;
+const MAX_BRIDGE_BODY = 2 * 1024 * 1024;
 const STORES = new Set(['notes', 'notebooks', 'workouts', 'routines', 'exercises', 'progress']);
 const BOOKS_DIR = path.resolve(process.env.AUDIOBOOKS_DIR || path.join(__dirname, 'audiobooks'));
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const VERSION = '2.1.0';
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
+
+// Optional relay to the owner's dashboard app, see dashboard() below. Off unless both are set.
+const DASHBOARD_TOKEN = (process.env.DASHBOARD_API_TOKEN || '').trim();
+const DASHBOARD_BASE = dashboardBase((process.env.DASHBOARD_URL || '').trim());
+const DASHBOARD_ON = !!(DASHBOARD_BASE && DASHBOARD_TOKEN);
 
 /* ---------------- storage ---------------- */
 
@@ -352,6 +358,51 @@ async function loadReminders() {
   armReminders();
 }
 
+/* ---------------- dashboard ---------------- */
+// Relays "send this note to the dashboard" so the dashboard's token never reaches a browser.
+
+const DASHBOARD_TIMEOUT = 10_000;
+
+function dashboardBase(value) {
+  let url;
+  try { url = new URL(value); } catch { return ''; }
+  // fetch() refuses URLs with a user name or password in them.
+  if (!/^https?:$/.test(url.protocol) || url.username || url.password) return '';
+  return url.origin + url.pathname.replace(/\/+$/, '');
+}
+
+// Returns [status, JSON body] for the app. Never throws, and never logs error messages: they can contain the token.
+async function dashboard(method, endpoint, body) {
+  if (!DASHBOARD_ON) return [503, { error: 'The dashboard is not set up on this server.' }];
+  const fail = (why, error) => { log('Dashboard', method, endpoint, 'failed:', why); return [502, { error }]; };
+  let status, text;
+  try {
+    const r = await fetch(`${DASHBOARD_BASE}/api/v1${endpoint}`, {
+      method,
+      headers: { authorization: `Bearer ${DASHBOARD_TOKEN}`, accept: 'application/json', ...(body && { 'content-type': 'application/json' }) },
+      body: body && JSON.stringify(body),
+      redirect: 'manual', // following one could hand the token to another host
+      signal: AbortSignal.timeout(DASHBOARD_TIMEOUT), // covers reading the answer too
+    });
+    status = r.status;
+    text = await r.text();
+  } catch (err) {
+    if (err.name === 'TimeoutError') return fail('timeout', 'The dashboard took too long to answer.');
+    return fail(err.cause?.code || err.name, 'Could not reach the dashboard. Is it running?');
+  }
+  if (status >= 300 && status < 400) return fail(`redirect ${status}`, 'The dashboard sent a redirect. Check DASHBOARD_URL on the server.');
+  // As a 401 the app would take it for its own sign-in failing.
+  if (status === 401) return fail(status, 'The dashboard did not accept the token. Check DASHBOARD_API_TOKEN on the server.');
+  let data;
+  try { data = JSON.parse(text); } catch { /* handled below */ }
+  if (!data || typeof data !== 'object') return fail(`${status}, not JSON`, 'The dashboard gave an unexpected answer. Check DASHBOARD_URL on the server.');
+  if (status >= 400) {
+    log('Dashboard', method, endpoint, 'answered', status);
+    if (typeof data?.error !== 'string') data = { error: `The dashboard answered with an error (${status}).` };
+  }
+  return [status, data];
+}
+
 /* ---------------- http ---------------- */
 
 const MIME = {
@@ -366,17 +417,17 @@ function send(res, status, body, headers = {}) {
   res.end(data);
 }
 
-function readBody(req) {
+function readBody(req, max = MAX_BODY) {
   return new Promise((resolve, reject) => {
     const tooLarge = () => Object.assign(new Error('Request too large'), { status: 413 });
-    if (Number(req.headers['content-length']) > MAX_BODY) { req.resume(); return reject(tooLarge()); }
+    if (Number(req.headers['content-length']) > max) { req.resume(); return reject(tooLarge()); }
     let size = 0;
     let chunks = [];
     req.on('data', (c) => {
       if (!chunks) return;
       size += c.length;
       // Stop buffering but don't destroy the socket, or the 413 never reaches the client.
-      if (size > MAX_BODY) { chunks = null; reject(tooLarge()); }
+      if (size > max) { chunks = null; reject(tooLarge()); }
       else chunks.push(c);
     });
     req.on('end', () => {
@@ -432,7 +483,7 @@ async function handle(req, res) {
     return serveStatic(req, res, pathname);
   }
   const route = pathname.slice(apiIdx + 4); // e.g. "/sync"
-  if (route === '/health') return send(res, 200, { app: 'betternotes', name: NAME, version: VERSION, serverId: index.serverId, auth: !!TOKEN, books: true });
+  if (route === '/health') return send(res, 200, { app: 'betternotes', name: NAME, version: VERSION, serverId: index.serverId, auth: !!TOKEN, books: true, dashboard: DASHBOARD_ON });
   if (!authorized(req, route.startsWith('/books/') ? searchParams : null)) return send(res, 401, { error: 'unauthorized' });
   if (req.method === 'GET' || req.method === 'HEAD') {
     if (route === '/books') return send(res, 200, await library.list(searchParams.has('refresh')));
@@ -440,9 +491,10 @@ async function handle(req, res) {
     if (m) return m[2] === 'cover' ? library.cover(req, res, m[1], send) : library.stream(req, res, m[1], Number(m[2]), send);
   }
   if (req.method === 'GET' && route === '/push/key') return send(res, 200, { publicKey: pushState.vapid.publicKey });
+  if (req.method === 'GET' && route === '/bridge/dashboard/groups') return send(res, ...await dashboard('GET', '/groups'));
   if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
 
-  const body = await readBody(req);
+  const body = await readBody(req, route === '/bridge/dashboard' ? MAX_BRIDGE_BODY : MAX_BODY);
   if (!body || typeof body !== 'object') return send(res, 400, { error: 'expected a JSON object' });
   switch (route) {
     case '/sync': {
@@ -477,6 +529,9 @@ async function handle(req, res) {
     case '/push/cancel':
       cancelJobs(body.subId);
       return send(res, 200, { ok: true });
+    case '/bridge/dashboard':
+      if (Array.isArray(body)) return send(res, 400, { error: 'expected a JSON object' });
+      return send(res, ...await dashboard('POST', '/projects', body));
     default:
       return send(res, 404, { error: 'not found' });
   }
@@ -516,6 +571,9 @@ server.listen(PORT, () => {
   log(`Data: ${DATA_DIR}  Public: ${PUBLIC_DIR}  Auth: ${TOKEN ? 'token required' : 'open (LAN/Tailscale only!)'}`);
   if (!existsSync(path.join(PUBLIC_DIR, 'index.html'))) log('WARNING: index.html not found in PUBLIC_DIR');
   log(`Audiobooks folder: ${BOOKS_DIR}${existsSync(BOOKS_DIR) ? '' : ' (not found: mount your audiobooks there)'}`);
+  log(`Dashboard relay: ${DASHBOARD_ON ? 'on' : 'off'}`);
+  if (process.env.DASHBOARD_URL && !DASHBOARD_BASE) log('WARNING: DASHBOARD_URL is not a valid http(s) address, e.g. http://host.docker.internal:8081');
+  else if (!DASHBOARD_BASE !== !DASHBOARD_TOKEN) log(`WARNING: ${DASHBOARD_BASE ? 'DASHBOARD_API_TOKEN' : 'DASHBOARD_URL'} is not set, so the dashboard relay is off`);
   library.ensure(true).catch((err) => log('Audiobook scan failed', err.message));
   loadReminders().catch((err) => log('Reminder scan failed', err.message));
   if (process.env.MCP_PUBLIC_URL || process.env.MCP_PASSWORD) startClaudeConnector().catch((err) => log('Claude connector: could not start', err.message));

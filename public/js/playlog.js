@@ -4,7 +4,7 @@
 import { openSheet } from './ui.js';
 import { escapeHTML as esc } from './sanitize.js';
 
-export const VERSION = 'v25'; // the code that is really running: bump together with CACHE in sw.js
+export const VERSION = 'v26'; // the code that is really running: bump together with CACHE in sw.js
 const KEY = 'bn.playLog';
 const MAX = 300;
 const BEAT = 5000;
