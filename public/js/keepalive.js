@@ -6,6 +6,11 @@
 // iOS to choose which one Now Playing and the car's buttons belong to, and when the car disconnects
 // both would be stopped together anyway. iOS may refuse a player that was never started by a tap,
 // so prime() starts and stops it once, in the tap that plays a book.
+//
+// The lock screen and car don't go by mediaSession.playbackState. WebKit shows the player that a tap
+// or button last started or paused, and whether *that one* plays. If that's the silence, Play and
+// Pause are swapped and each press asks for what the book already does. So every time the silence is
+// started or paused, the book must be touched right after it, in the same press: bookLast().
 const LIMIT = 30 * 60_000; // from when the book was paused
 const RETRY = [1500, 6000]; // stopped or refused: try again this much later, then leave it
 const STEADY = 60_000; // it ran this long: being stopped after that is a new event, with new retries
@@ -29,11 +34,12 @@ function silentWav() {
 }
 
 /**
- * @param {{ enabled: () => boolean, bookGoing: () => boolean, onStart: () => void, log: (text: string) => void }} o
- *   bookGoing: the book plays, or is about to. onStart: the silence started or stopped by itself,
+ * @param {{ enabled: () => boolean, bookGoing: () => boolean, bookLast: () => void, onStart: () => void, log: (text: string) => void }} o
+ *   bookGoing: the book plays, or is about to. bookLast: start or pause the book again, as it already
+ *   is, so that the lock screen and car show it and not the silence. onStart: the silence started or stopped by itself,
  *   so what the lock screen shows should be set again.
  */
-export function createKeepAlive({ enabled, bookGoing, onStart, log }) {
+export function createKeepAlive({ enabled, bookGoing, bookLast, onStart, log }) {
   const session = navigator.audioSession;
   const interrupted = () => session?.state === 'interrupted';
   let el = null;
@@ -67,20 +73,30 @@ export function createKeepAlive({ enabled, bookGoing, onStart, log }) {
     el.addEventListener('play', () => {
       if (on || priming || el.paused) return;
       if (wanted() && !bookGoing()) { on = true; startedAt = Date.now(); log('silence resumed by the system'); onStart(); }
-      else el.pause();
+      else pauseSilence();
     });
     return el;
+  }
+
+  // Every start and pause of the silence goes through these two (see the top).
+  function playSilence() {
+    const started = player().play();
+    bookLast();
+    return Promise.resolve(started);
+  }
+  function pauseSilence() {
+    el.pause();
+    bookLast();
   }
 
   /** In the tap that plays a book, after the book's own play(). */
   function prime() {
     if (primed || priming || on || !enabled()) return;
     priming = true;
-    const p = player();
-    Promise.resolve(p.play()).then(() => {
+    playSilence().then(() => {
       priming = false;
       primed = true;
-      if (!on) p.pause();
+      if (!on) pauseSilence();
       log('silence ready');
     }, (err) => {
       priming = false;
@@ -104,8 +120,8 @@ export function createKeepAlive({ enabled, bookGoing, onStart, log }) {
     waiting = false;
     on = true;
     startedAt = 0;
-    Promise.resolve(player().play()).then(() => {
-      if (!on) { if (!priming) el.pause(); return; }
+    playSilence().then(() => {
+      if (!on) { if (!priming) pauseSilence(); return; }
       primed = true;
       startedAt = Date.now();
       log('silence started');
@@ -139,7 +155,7 @@ export function createKeepAlive({ enabled, bookGoing, onStart, log }) {
     waiting = false;
     if (!on) return;
     on = false;
-    el.pause();
+    pauseSilence();
     log(`silence stopped: ${why}`);
   }
 

@@ -399,6 +399,7 @@ export function initBooks(ctx) {
     }
     setSource(url, seq);
     if (wantPlay) startAudio();
+    else audio.pause(); // a freshly loaded player isn't 'paused' to iOS until told so
     prepareNearby();
     nowPlaying();
     renderDynamic();
@@ -972,6 +973,11 @@ export function initBooks(ctx) {
   const keep = keepAliveSupported ? createKeepAlive({
     enabled: carReady,
     bookGoing: () => isGoing(),
+    // Neither call changes anything for the book, and neither fires an event.
+    bookLast: () => {
+      if (audio.paused) audio.pause();
+      else if (!audio.ended) audio.play()?.catch(() => {});
+    },
     // iOS may have gone by the silent player: say again that the book is paused. Setting the same
     // state twice does nothing, hence 'none' first.
     onStart: () => {
@@ -1042,8 +1048,11 @@ export function initBooks(ctx) {
     set('stop', () => pause()); // keeps the book, so Play works again
     set('seekbackward', (d) => skip(-skipBy(d?.seekOffset, skipBack())));
     set('seekforward', (d) => skip(skipBy(d?.seekOffset, skipFwd())));
-    set('previoustrack', () => prevChapter());
-    set('nexttrack', () => nextChapter());
+    // Many cars only have these two. Without chapters they skip: there's no next one, and the
+    // previous one would be the start of the whole book.
+    const chapters = () => cur?.nav.length > 1;
+    set('previoustrack', () => (chapters() ? prevChapter() : skip(-skipBack())));
+    set('nexttrack', () => (chapters() ? nextChapter() : skip(skipFwd())));
     set('seekto', (d) => seekInChapter(d?.seekTime));
   }
   registerActions();
