@@ -399,6 +399,7 @@ export function initBooks(ctx) {
     }
     setSource(url, seq);
     if (wantPlay) startAudio();
+    else audio.pause(); // a freshly loaded player isn't 'paused' to iOS until told so
     prepareNearby();
     nowPlaying();
     renderDynamic();
@@ -802,7 +803,7 @@ export function initBooks(ctx) {
     if (!raf) raf = requestAnimationFrame(() => { raf = 0; renderDynamic(); });
     if (!cur || loading()) return;
     // The page isn't drawn while the phone is locked, so the lock screen and car follow from here.
-    if (navIndex() !== shown?.idx || (shown.early && position() >= shown.start)) nowPlaying();
+    if (navIndex() !== shown?.idx || (shown.early && position() >= shown.start) || clockOff()) nowPlaying();
     if (sleep?.until && Date.now() >= sleep.until && !audio.paused) sleepNow();
     if (sleep?.chapter && !fading) {
       const n = cur.nav[navIndex()];
@@ -899,6 +900,11 @@ export function initBooks(ctx) {
   let shown = null; // the chapter on the lock screen: { idx, track, start, end, early }
   let shownMeta = ''; // what the metadata was last set to: setting it again would reload the cover
 
+  // The lock screen counts on by itself from the last position it was given. After buffering or a
+  // change of speed that can be wrong, and it would stay wrong until the next chapter.
+  let clock = null; // what it was last given: { t, at, rate }, rate 0 while paused
+  const clockOff = () => !!clock && Math.abs(clock.t + ((Date.now() - clock.at) / 1000) * clock.rate - position()) > 1.5;
+
   function nowPlaying() {
     if (!ms || !cur) return;
     const b = cur.book;
@@ -924,6 +930,7 @@ export function initBooks(ctx) {
     const between = audio.ended && wantPlay && !sleep?.chapter && !fading && cur.track < b.tracks.length - 1;
     const going = isGoing() || between;
     try { ms.playbackState = going ? 'playing' : 'paused'; } catch { /* unsupported */ }
+    clock = { t, at: Date.now(), rate: going ? audio.playbackRate || 1 : 0 };
     try {
       if (end > n.start) ms.setPositionState({ duration: end - n.start, position: Math.max(0, Math.min(t - n.start, end - n.start)), playbackRate: audio.playbackRate || 1 });
       else ms.setPositionState(); // length not known yet: better none than the previous chapter's
@@ -932,6 +939,7 @@ export function initBooks(ctx) {
 
   function clearNowPlaying() {
     shown = null;
+    clock = null;
     shownMeta = '';
     releaseSession();
     if (!ms) return;
@@ -972,6 +980,11 @@ export function initBooks(ctx) {
   const keep = keepAliveSupported ? createKeepAlive({
     enabled: carReady,
     bookGoing: () => isGoing(),
+    // Neither call changes anything for the book, and neither fires an event.
+    bookLast: () => {
+      if (audio.paused) audio.pause();
+      else if (!audio.ended) audio.play()?.catch(() => {});
+    },
     // iOS may have gone by the silent player: say again that the book is paused. Setting the same
     // state twice does nothing, hence 'none' first.
     onStart: () => {
@@ -1042,8 +1055,11 @@ export function initBooks(ctx) {
     set('stop', () => pause()); // keeps the book, so Play works again
     set('seekbackward', (d) => skip(-skipBy(d?.seekOffset, skipBack())));
     set('seekforward', (d) => skip(skipBy(d?.seekOffset, skipFwd())));
-    set('previoustrack', () => prevChapter());
-    set('nexttrack', () => nextChapter());
+    // Many cars only have these two. Without chapters they skip: there's no next one, and the
+    // previous one would be the start of the whole book.
+    const chapters = () => cur?.nav.length > 1;
+    set('previoustrack', () => (chapters() ? prevChapter() : skip(-skipBack())));
+    set('nexttrack', () => (chapters() ? nextChapter() : skip(skipFwd())));
     set('seekto', (d) => seekInChapter(d?.seekTime));
   }
   registerActions();
