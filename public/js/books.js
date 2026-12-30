@@ -803,7 +803,7 @@ export function initBooks(ctx) {
     if (!raf) raf = requestAnimationFrame(() => { raf = 0; renderDynamic(); });
     if (!cur || loading()) return;
     // The page isn't drawn while the phone is locked, so the lock screen and car follow from here.
-    if (navIndex() !== shown?.idx || (shown.early && position() >= shown.start)) nowPlaying();
+    if (navIndex() !== shown?.idx || (shown.early && position() >= shown.start) || clockOff()) nowPlaying();
     if (sleep?.until && Date.now() >= sleep.until && !audio.paused) sleepNow();
     if (sleep?.chapter && !fading) {
       const n = cur.nav[navIndex()];
@@ -900,6 +900,11 @@ export function initBooks(ctx) {
   let shown = null; // the chapter on the lock screen: { idx, track, start, end, early }
   let shownMeta = ''; // what the metadata was last set to: setting it again would reload the cover
 
+  // The lock screen counts on by itself from the last position it was given. After buffering or a
+  // change of speed that can be wrong, and it would stay wrong until the next chapter.
+  let clock = null; // what it was last given: { t, at, rate }, rate 0 while paused
+  const clockOff = () => !!clock && Math.abs(clock.t + ((Date.now() - clock.at) / 1000) * clock.rate - position()) > 1.5;
+
   function nowPlaying() {
     if (!ms || !cur) return;
     const b = cur.book;
@@ -925,6 +930,7 @@ export function initBooks(ctx) {
     const between = audio.ended && wantPlay && !sleep?.chapter && !fading && cur.track < b.tracks.length - 1;
     const going = isGoing() || between;
     try { ms.playbackState = going ? 'playing' : 'paused'; } catch { /* unsupported */ }
+    clock = { t, at: Date.now(), rate: going ? audio.playbackRate || 1 : 0 };
     try {
       if (end > n.start) ms.setPositionState({ duration: end - n.start, position: Math.max(0, Math.min(t - n.start, end - n.start)), playbackRate: audio.playbackRate || 1 });
       else ms.setPositionState(); // length not known yet: better none than the previous chapter's
@@ -933,6 +939,7 @@ export function initBooks(ctx) {
 
   function clearNowPlaying() {
     shown = null;
+    clock = null;
     shownMeta = '';
     releaseSession();
     if (!ms) return;
